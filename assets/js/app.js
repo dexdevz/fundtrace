@@ -1,0 +1,390 @@
+/** App controller: mode, search, routing, loading states and tab rendering. */
+
+import { addressUrl, analyze, health, tokenUrl } from './api.js';
+import { $, $$, clear, copyText, el, icon } from './dom.js';
+import { duration, integer, isValidAddress } from './format.js';
+import { tokenTabs } from './views/token.js';
+import { walletTabs } from './views/wallet.js';
+
+const MODES = {
+  wallet: {
+    chip: 'WALLET',
+    placeholder: 'Paste a wallet address (0x...)',
+    cta: 'Trace wallet',
+    title: 'Trace a wallet',
+    lead: 'Follow the money backwards. FundTrace walks a wallet up its funding chain, finds every sibling wallet financed by the same source, and lays the whole network out as a graph you can drag.',
+    hint: 'Paste a Robinhood Chain wallet address to begin.',
+    steps: [
+      'Indexing native and token transfers',
+      'Walking the funding chain backwards',
+      'Finding wallets funded by the same source',
+      'Scoring clustering and pass-through signals',
+    ],
+  },
+  ca: {
+    chip: 'CONTRACT',
+    placeholder: 'Paste a token contract address (0x...)',
+    cta: 'Analyze contract',
+    title: 'Map a token',
+    lead: 'Every holder as a bubble sized by supply share, coloured by who funded them. Clusters, snipers, deployer behaviour and the full transfer ledger, computed from indexed chain data.',
+    hint: 'Paste a Robinhood Chain token contract address to begin.',
+    steps: [
+      'Indexing the full ERC-20 transfer ledger',
+      'Building holder balances and rankings',
+      'Tracing how each trader was funded',
+      'Grouping wallets into funding clusters',
+      'Laying out the bubblemap',
+    ],
+  },
+};
+
+const state = {
+  mode: 'wallet',
+  data: null,
+  activeTab: 0,
+  controller: null,
+  stepTimer: null,
+};
+
+const dom = {};
+
+function cacheDom() {
+  dom.hero = $('#hero');
+  dom.heroTitle = $('#heroTitle');
+  dom.heroLead = $('#heroLead');
+  dom.heroHint = $('#heroHint');
+  dom.loader = $('#loader');
+  dom.loaderTitle = $('#loaderTitle');
+  dom.loaderStep = $('#loaderStep');
+  dom.result = $('#result');
+  dom.resultTitle = $('#resultTitle');
+  dom.resultAddr = $('#resultAddr');
+  dom.resultMeta = $('#resultMeta');
+  dom.tabs = $('#tabs');
+  dom.panes = $('#panes');
+  dom.input = $('#searchInput');
+  dom.clear = $('#searchClear');
+  dom.go = $('#goButton');
+  dom.goLabel = $('#goLabel');
+  dom.chip = $('#modeChip');
+  dom.chainPill = $('#chainPill');
+  dom.chainText = $('#chainText');
+  dom.explorerLink = $('#explorerLink');
+}
+
+// ---------- Mode ----------
+
+function setMode(mode, { preserveInput = false } = {}) {
+  state.mode = mode;
+  const config = MODES[mode];
+
+  for (const button of $$('.modeswitch button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+  }
+
+  dom.chip.textContent = config.chip;
+  dom.input.placeholder = config.placeholder;
+  dom.goLabel.textContent = config.cta;
+  dom.heroTitle.textContent = config.title;
+  dom.heroLead.textContent = config.lead;
+
+  if (!preserveInput) dom.input.value = '';
+  showHero();
+  syncInput();
+  updateHash();
+}
+
+function syncInput() {
+  const value = dom.input.value.trim();
+  dom.clear.classList.toggle('is-visible', !!value);
+  dom.go.disabled = !value;
+  if (dom.hero.hidden) return;
+  if (!value) {
+    setHint(MODES[state.mode].hint);
+  } else if (!isValidAddress(value)) {
+    setHint('That is not a valid EVM address - it needs 0x plus 40 hex characters.', 'error');
+  } else {
+    setHint('Ready to scan.');
+  }
+}
+
+function setHint(message, tone = 'info') {
+  dom.heroHint.textContent = message;
+  dom.heroHint.dataset.tone = tone;
+}
+
+// ---------- View switching ----------
+
+function showHero() {
+  dom.hero.hidden = false;
+  dom.loader.hidden = true;
+  dom.result.hidden = true;
+  document.body.classList.remove('has-result');
+  stopSteps();
+}
+
+function showLoader() {
+  const config = MODES[state.mode];
+  dom.hero.hidden = true;
+  dom.result.hidden = true;
+  dom.loader.hidden = false;
+  document.body.classList.remove('has-result');
+  dom.loaderTitle.textContent =
+    state.mode === 'wallet' ? 'Tracing wallet on Robinhood Chain' : 'Analyzing contract on Robinhood Chain';
+
+  let index = 0;
+  dom.loaderStep.textContent = config.steps[0];
+  stopSteps();
+  state.stepTimer = setInterval(() => {
+    index = Math.min(index + 1, config.steps.length - 1);
+    dom.loaderStep.textContent = config.steps[index];
+  }, 2600);
+}
+
+function stopSteps() {
+  if (state.stepTimer) clearInterval(state.stepTimer);
+  state.stepTimer = null;
+}
+
+function showResult() {
+  dom.hero.hidden = true;
+  dom.loader.hidden = true;
+  dom.result.hidden = false;
+  document.body.classList.add('has-result');
+  stopSteps();
+}
+
+// ---------- Scan ----------
+
+async function run(addressOverride) {
+  const address = (addressOverride || dom.input.value).trim();
+  if (!isValidAddress(address)) {
+    setHint('That is not a valid EVM address - it needs 0x plus 40 hex characters.', 'error');
+    dom.input.focus();
+    return;
+  }
+  dom.input.value = address;
+
+  state.controller?.abort();
+  state.controller = new AbortController();
+
+  showLoader();
+  updateHash();
+
+  try {
+    const data = await analyze({ mode: state.mode, address, signal: state.controller.signal });
+    state.data = data;
+    state.activeTab = 0;
+    renderResult(data);
+    showResult();
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    showHero();
+    setHint(error.message || 'The scan failed.', 'error');
+  }
+}
+
+// ---------- Result rendering ----------
+
+function renderResult(data) {
+  const isToken = data.mode === 'ca';
+  const title = isToken
+    ? `${data.meta?.name || 'Unnamed token'}${data.meta?.symbol ? ` (${data.meta.symbol})` : ''}`
+    : 'Wallet analysis';
+
+  dom.resultTitle.textContent = title;
+
+  clear(dom.resultAddr);
+  dom.resultAddr.append(
+    el('span', { class: 'addr', text: data.address }),
+    el('button', {
+      class: 'btn btn--sm btn--ghost',
+      type: 'button',
+      title: 'Copy address',
+      html: icon('copy', 13),
+      onClick: () => copyText(data.address, 'Address copied'),
+    }),
+    el('a', {
+      class: 'btn btn--sm btn--ghost',
+      href: isToken ? tokenUrl(data.address) : addressUrl(data.address),
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      title: 'Open in the block explorer',
+      html: `${icon('external', 13)} Explorer`,
+    })
+  );
+
+  clear(dom.resultMeta);
+  // Node.append stringifies null, so filter before spreading.
+  dom.resultMeta.append(
+    ...[
+      el('span', { class: 'badge', text: `${integer(data.rpcCalls || 0)} RPC calls` }),
+      el('span', { class: 'badge', text: duration(data.elapsedMs) }),
+      data.truncated || data.stats?.truncated
+        ? el('span', { class: 'badge badge--warning', text: 'Partial history' })
+        : null,
+    ].filter(Boolean)
+  );
+
+  const tabs = isToken ? tokenTabs(data) : walletTabs(data);
+  renderTabs(tabs);
+}
+
+function renderTabs(tabs) {
+  clear(dom.tabs);
+  clear(dom.panes);
+
+  const panes = tabs.map((tab, index) => {
+    const pane = el('section', {
+      class: `pane ${index === state.activeTab ? 'is-active' : ''}`,
+      id: `pane-${tab.id}`,
+      role: 'tabpanel',
+      'aria-labelledby': `tab-${tab.id}`,
+      tabindex: '0',
+    });
+    if (index === state.activeTab) pane.append(tab.render());
+    else pane.dataset.pending = 'true';
+    dom.panes.append(pane);
+    return { pane, tab };
+  });
+
+  tabs.forEach((tab, index) => {
+    const button = el('button', {
+      class: 'tab',
+      type: 'button',
+      role: 'tab',
+      id: `tab-${tab.id}`,
+      'aria-controls': `pane-${tab.id}`,
+      'aria-selected': String(index === state.activeTab),
+    }, [
+      tab.label,
+      tab.count !== undefined && tab.count !== null
+        ? el('span', { class: 'tab__count', text: integer(tab.count) })
+        : null,
+    ]);
+
+    button.addEventListener('click', () => selectTab(index, tabs, panes));
+    dom.tabs.append(button);
+  });
+}
+
+function selectTab(index, tabs, panes) {
+  state.activeTab = index;
+  $$('.tab', dom.tabs).forEach((button, i) =>
+    button.setAttribute('aria-selected', String(i === index))
+  );
+  panes.forEach(({ pane, tab }, i) => {
+    pane.classList.toggle('is-active', i === index);
+    // Panes render lazily: graphs and long tables only build when first opened.
+    if (i === index && pane.dataset.pending === 'true') {
+      delete pane.dataset.pending;
+      pane.append(tab.render());
+    }
+  });
+  if (window.innerWidth <= 760) {
+    dom.result.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+// ---------- Deep links ----------
+
+function updateHash() {
+  const address = dom.input.value.trim();
+  const next = address ? `#/${state.mode}/${address}` : `#/${state.mode}`;
+  if (window.location.hash !== next) {
+    history.replaceState(null, '', next);
+  }
+}
+
+function readHash() {
+  const match = window.location.hash.match(/^#\/(wallet|ca)(?:\/(0x[a-fA-F0-9]{40}))?/);
+  if (!match) return null;
+  return { mode: match[1], address: match[2] || null };
+}
+
+// ---------- Chain status ----------
+
+async function pollHealth() {
+  const status = await health();
+  if (status.ok) {
+    dom.chainPill.dataset.state = 'up';
+    dom.chainText.textContent = `Robinhood Mainnet - block ${integer(status.blockHeight)}`;
+  } else if (status.configured === false) {
+    dom.chainPill.dataset.state = 'down';
+    dom.chainText.textContent = 'API key not configured';
+  } else {
+    dom.chainPill.dataset.state = 'down';
+    dom.chainText.textContent = 'Chain unreachable';
+  }
+  if (status.explorer) dom.explorerLink.href = status.explorer;
+}
+
+// ---------- Boot ----------
+
+function boot() {
+  cacheDom();
+
+  for (const button of $$('.modeswitch button')) {
+    button.addEventListener('click', () => setMode(button.dataset.mode));
+  }
+
+  dom.input.addEventListener('input', () => {
+    syncInput();
+    updateHash();
+  });
+  dom.input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') run();
+  });
+  dom.clear.addEventListener('click', () => {
+    dom.input.value = '';
+    syncInput();
+    showHero();
+    updateHash();
+    dom.input.focus();
+  });
+  dom.go.addEventListener('click', () => run());
+  $('#newScan').addEventListener('click', () => {
+    dom.input.value = '';
+    syncInput();
+    showHero();
+    updateHash();
+    dom.input.focus();
+  });
+  $('#rescan').addEventListener('click', () => run());
+
+  for (const sample of $$('[data-sample]')) {
+    sample.addEventListener('click', () => {
+      setMode(sample.dataset.mode, { preserveInput: true });
+      dom.input.value = sample.dataset.sample;
+      syncInput();
+      run();
+    });
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if ((event.key === '/' || (event.key === 'k' && (event.metaKey || event.ctrlKey))) &&
+        document.activeElement !== dom.input) {
+      event.preventDefault();
+      dom.input.focus();
+      dom.input.select();
+    }
+    if (event.key === 'Escape' && document.activeElement === dom.input) dom.input.blur();
+  });
+
+  const route = readHash();
+  setMode(route?.mode || 'wallet');
+  if (route?.address) {
+    dom.input.value = route.address;
+    syncInput();
+    run(route.address);
+  }
+
+  pollHealth();
+  setInterval(pollHealth, 60_000);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}

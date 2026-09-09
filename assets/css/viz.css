@@ -1,0 +1,463 @@
+/* Bubblemap, trace graph, activity histogram and their shared chrome. */
+
+.viz {
+  position: relative;
+  height: clamp(340px, 58vh, 620px);
+  background:
+    radial-gradient(80% 70% at 50% 42%, rgba(67, 97, 238, 0.09), transparent 72%),
+    var(--surface-1);
+  touch-action: none;
+  overflow: hidden;
+}
+
+.viz svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+.viz svg.is-dragging {
+  cursor: grabbing;
+}
+
+.viz__controls {
+  position: absolute;
+  left: var(--gap-2);
+  top: var(--gap-2);
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+}
+
+.viz__controls button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--ink-2);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.viz__controls button:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.viz__legend {
+  position: absolute;
+  right: var(--gap-2);
+  top: var(--gap-2);
+  z-index: 3;
+  max-width: min(260px, 62%);
+  padding: 0.55rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-size: 0.7rem;
+}
+
+.viz__legend h4 {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--ink-3);
+  margin-bottom: 0.35rem;
+}
+
+.viz__legend ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.22rem;
+}
+
+.viz__legend li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--ink-2);
+}
+
+.viz__legend .swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.viz__legend .swatch--line {
+  height: 3px;
+  border-radius: 2px;
+}
+
+.viz__legend .swatch--dashed {
+  height: 0;
+  border-top: 3px dashed currentColor;
+  background: none !important;
+}
+
+.viz__hint {
+  position: absolute;
+  left: 50%;
+  bottom: var(--gap-2);
+  z-index: 3;
+  transform: translateX(-50%);
+  padding: 0.28rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(6, 10, 20, 0.72);
+  color: var(--ink-3);
+  font-size: 0.66rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Node + edge marks */
+
+.node {
+  cursor: pointer;
+}
+
+.node circle {
+  stroke-width: 2;
+  transition: filter 0.18s var(--ease);
+}
+
+.node:hover circle,
+.node.is-focused circle {
+  filter: drop-shadow(0 0 7px currentColor);
+}
+
+.node text {
+  fill: var(--ink-2);
+  font-size: 9px;
+  font-family: var(--mono);
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.node.is-dimmed {
+  opacity: 0.22;
+}
+
+.edge {
+  fill: none;
+  stroke-linecap: round;
+  transition: opacity 0.18s var(--ease);
+}
+
+.edge.is-dimmed {
+  opacity: 0.08;
+}
+
+.edge--funding {
+  stroke: var(--series-3);
+}
+
+.edge--sibling {
+  stroke: var(--series-1);
+  stroke-dasharray: 5 4;
+}
+
+.edge--counterparty,
+.edge--transfer {
+  stroke: var(--series-2);
+}
+
+.edge--inflow {
+  stroke: var(--series-1);
+}
+
+.edge--outflow {
+  stroke: var(--series-2);
+}
+
+/* Animated dash along the direct funding path only - one moving line, not many. */
+.edge--flowing {
+  stroke-dasharray: 6 8;
+  animation: flow 1.4s linear infinite;
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.viztip {
+  position: fixed;
+  z-index: 95;
+  display: none;
+  max-width: 300px;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: rgba(9, 16, 29, 0.97);
+  box-shadow: var(--shadow-lg);
+  font-size: 0.72rem;
+  pointer-events: none;
+}
+
+.viztip h5 {
+  margin: 0 0 0.25rem;
+  font-size: 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.viztip dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.1rem 0.6rem;
+  margin: 0;
+}
+
+.viztip dt {
+  color: var(--ink-3);
+}
+
+.viztip dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.viztip .addr {
+  font-size: 0.68rem;
+  overflow-wrap: anywhere;
+}
+
+/* Focused-node inspector docked under the graph */
+
+.inspector {
+  display: grid;
+  gap: var(--gap-2);
+  padding: var(--gap-3);
+  border-top: 1px solid var(--line);
+  background: var(--surface-1);
+}
+
+.inspector__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.inspector__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: var(--gap-2);
+}
+
+.inspector__item {
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.inspector__item dt {
+  color: var(--ink-3);
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.inspector__item dd {
+  margin: 0.15rem 0 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Activity histogram ---------- */
+
+.chart {
+  padding: var(--gap-3) var(--gap-4) var(--gap-4);
+}
+
+.chart__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-3);
+  margin-bottom: var(--gap-2);
+  font-size: var(--step--1);
+  color: var(--ink-2);
+}
+
+.chart__legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.chart__legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.chart svg {
+  display: block;
+  width: 100%;
+  height: clamp(150px, 26vh, 230px);
+  overflow: visible;
+}
+
+.chart .gridline {
+  stroke: var(--grid);
+  stroke-width: 1;
+}
+
+.chart .zeroline {
+  stroke: var(--axis);
+  stroke-width: 1;
+}
+
+.chart .axislabel {
+  fill: var(--ink-3);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart .bar-in {
+  fill: var(--flow-in);
+}
+
+.chart .bar-out {
+  fill: var(--flow-out);
+}
+
+.chart .hitzone {
+  fill: transparent;
+  cursor: crosshair;
+}
+
+.chart .hitzone:hover ~ .crosshair,
+.chart .crosshair.is-active {
+  opacity: 1;
+}
+
+.chart .crosshair {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Funding-chain ladder */
+
+.ladder {
+  display: grid;
+  gap: 0;
+  padding: var(--gap-3) var(--gap-4);
+}
+
+.ladder__step {
+  position: relative;
+  display: flex;
+  gap: var(--gap-3);
+  padding: 0 0 var(--gap-3) var(--gap-4);
+  border-left: 2px solid var(--series-3);
+}
+
+.ladder__step:last-child {
+  border-left-color: transparent;
+  padding-bottom: 0;
+}
+
+.ladder__step::before {
+  content: "";
+  position: absolute;
+  left: -7px;
+  top: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--surface-1);
+  border: 2px solid var(--series-3);
+}
+
+.ladder__step[data-kind="target"]::before {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px rgba(76, 201, 240, 0.18);
+}
+
+.ladder__step[data-kind="origin"]::before {
+  background: var(--series-2);
+  border-color: var(--series-2);
+}
+
+.ladder__body {
+  min-width: 0;
+  flex: 1;
+}
+
+.ladder__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 650;
+}
+
+.ladder__meta {
+  margin-top: 0.15rem;
+  color: var(--ink-3);
+  font-size: var(--step--1);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.75rem;
+}
+
+@media (max-width: 720px) {
+  .viz {
+    height: clamp(320px, 56vh, 460px);
+  }
+
+  /* An overlaid legend eats half a phone screen - pin it as a compact strip
+     along the bottom edge instead, where it never covers the network. */
+  .viz__legend {
+    inset: auto 0 0 0;
+    max-width: none;
+    border-width: 1px 0 0;
+    border-radius: 0;
+    background: rgba(6, 10, 20, 0.92);
+    padding: 0.4rem 0.55rem;
+    font-size: 0.62rem;
+  }
+
+  .viz__legend h4 {
+    display: none;
+  }
+
+  .viz__legend ul {
+    flex-direction: row;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.15rem 0.7rem;
+  }
+
+  .viz__controls button {
+    width: 38px;
+    height: 38px;
+  }
+
+  .viz__hint {
+    display: none;
+  }
+}

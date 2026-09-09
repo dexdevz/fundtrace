@@ -1,0 +1,15 @@
+{
+  "name": "fundtrace",
+  "version": "8.0.0",
+  "private": true,
+  "type": "module",
+  "description": "On-chain wallet funding tracer and token bubblemap analytics for Robinhood Chain",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node scripts/dev-server.js",
+    "dev:mock": "node scripts/dev-server.js --mock",
+    "start": "node scripts/dev-server.js"
+  }
+}

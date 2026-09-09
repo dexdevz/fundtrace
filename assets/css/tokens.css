@@ -1,0 +1,220 @@
+/*
+ * Design tokens.
+ *
+ * The data-visualisation colours below are not decorative choices: the three
+ * categorical slots, the diverging pair and the status ramp were validated
+ * against the panel surface (#0d1626) for lightness band, chroma floor,
+ * colour-vision-deficiency separation and contrast. Cluster identity is
+ * additionally carried by direct labels, so colour never stands alone.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --plane: #060a14;
+  --surface-1: #0d1626;
+  --surface-2: #101d31;
+  --surface-3: #16263f;
+  --surface-raised: rgba(23, 40, 66, 0.72);
+
+  /* Ink */
+  --ink: #e9f2ff;
+  --ink-2: #9fb3cc;
+  --ink-3: #7286a0;
+
+  /* Structure */
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(120, 170, 230, 0.26);
+  --grid: #16233a;
+  --axis: #22334f;
+
+  /* Categorical series - validated all-pairs on the panel surface */
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-other: #7286a0;
+
+  /* Diverging pair: value in <-> value out, neutral zero */
+  --flow-in: #3987e5;
+  --flow-out: #e66767;
+  --flow-zero: #2c3a4f;
+
+  /* Status - reserved, always shipped with an icon and a label */
+  --status-good: #0ca30c;
+  --status-warning: #fab219;
+  --status-serious: #ec835a;
+  --status-critical: #d03b3b;
+
+  /* Brand accents (chrome only, never series identity) */
+  --accent: #4cc9f0;
+  --accent-2: #4361ee;
+  --accent-glow: rgba(76, 201, 240, 0.32);
+
+  /* Type */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+
+  --step--1: clamp(0.72rem, 0.7rem + 0.1vw, 0.78rem);
+  --step-0: clamp(0.82rem, 0.79rem + 0.15vw, 0.9rem);
+  --step-1: clamp(0.95rem, 0.9rem + 0.25vw, 1.08rem);
+  --step-2: clamp(1.15rem, 1.05rem + 0.5vw, 1.45rem);
+  --step-3: clamp(1.5rem, 1.25rem + 1.2vw, 2.25rem);
+  --step-4: clamp(1.9rem, 1.4rem + 2.4vw, 3.2rem);
+
+  /* Space + shape */
+  --gap-1: 0.35rem;
+  --gap-2: 0.6rem;
+  --gap-3: 0.9rem;
+  --gap-4: 1.25rem;
+  --gap-5: 1.9rem;
+  --radius-sm: 8px;
+  --radius: 14px;
+  --radius-lg: 20px;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow: 0 18px 40px -22px rgba(0, 0, 0, 0.9);
+  --shadow-lg: 0 34px 70px -30px rgba(0, 0, 0, 0.95);
+
+  --header-h: 60px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--plane);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--step-0);
+  line-height: 1.5;
+  /* No overflow clipping here: it turns body into a scroll container and
+     silently breaks position: sticky on the masthead and table headers. */
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Aurora field: three slow-drifting radial washes over the page plane. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: -30% -10% auto -10%;
+  height: 90vh;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    radial-gradient(46% 52% at 18% 8%, rgba(67, 97, 238, 0.3), transparent 62%),
+    radial-gradient(40% 46% at 82% 0%, rgba(76, 201, 240, 0.22), transparent 64%),
+    radial-gradient(52% 40% at 52% 34%, rgba(25, 158, 112, 0.14), transparent 70%);
+  filter: blur(12px);
+  animation: drift 26s var(--ease) infinite alternate;
+}
+
+/* Hairline grid, faded out toward the fold. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.5;
+  background-image:
+    linear-gradient(rgba(120, 170, 230, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(120, 170, 230, 0.055) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: linear-gradient(180deg, #000 0%, transparent 68%);
+}
+
+@keyframes drift {
+  from {
+    transform: translate3d(-2%, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(3%, 3%, 0) scale(1.1);
+  }
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  font-weight: 650;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 0.94em;
+  letter-spacing: -0.01em;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--ink-3);
+}
+
+.dim {
+  color: var(--ink-2);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
