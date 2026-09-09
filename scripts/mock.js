@@ -419,7 +419,9 @@ function mockToken(target) {
     },
     dev: {
       mintRecipient: devAddr,
-      mintAmount: supply,
+      firstMintAmount: supply,
+      mintedTotal: supply,
+      devReceived: supply,
       mintBlock: 8_099_800,
       mintTs: Date.now() - 86_400_000 * 13,
       txHash: hash(random),

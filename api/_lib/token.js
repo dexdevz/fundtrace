@@ -292,8 +292,8 @@ function buildRisk({ stats, dev, clusters, timeClusters, snipers, supply }) {
     flags.push({
       id: 'dev-sold',
       severity: 'high',
-      label: `Deployer moved out ${dev.devSoldShare.toFixed(1)}% of the mint`,
-      detail: 'Most of the initial mint has left the deployer wallet.',
+      label: `Deployer moved out ${dev.devSoldShare.toFixed(1)}% of what it received`,
+      detail: 'Most of the supply the deployer wallet received has since left it.',
     });
   }
 
@@ -382,17 +382,24 @@ export async function analyzeToken(rpc, contract) {
     const recipientLedger = wallets.get(mint.to);
     const devHolding = recipientLedger ? Math.max(0, recipientLedger.balance) : 0;
     const devOut = recipientLedger ? recipientLedger.outflow : 0;
+    // Everything the recipient ever received, not just the first mint. Tokens
+    // that mint repeatedly (a wrapped-asset contract, say) would otherwise
+    // report a sell-through far above 100%.
+    const devReceived = recipientLedger ? recipientLedger.inflow : 0;
+    const soldShare = pct(devOut, devReceived);
     dev = {
       mintRecipient: mint.to,
-      mintAmount: round(mint.value, 6),
+      firstMintAmount: round(mint.value, 6),
+      mintedTotal: round(supply, 6),
       mintBlock,
       mintTs: mint.ts,
       txHash: mint.hash,
       creator: creator || null,
+      devReceived: round(devReceived, 6),
       devHolding: round(devHolding, 6),
       devHoldingShare: pct(devHolding, supply),
       devSold: round(devOut, 6),
-      devSoldShare: pct(devOut, mint.value),
+      devSoldShare: soldShare === null ? null : round(Math.min(100, soldShare), 3),
       mintCount: transfers.filter((t) => t.from === ZERO).length,
     };
   }

@@ -519,7 +519,19 @@ function devPane(data) {
           value: dev.creator ? `<span class="addr">${shortAddress(dev.creator, 8)}</span>` : '-',
           sub: 'Signed the mint transaction',
         },
-        { label: 'Minted', value: amount(dev.mintAmount), sub: `${dev.mintCount} mint transfer(s)` },
+        {
+          label: 'Total minted',
+          value: amount(dev.mintedTotal),
+          sub:
+            dev.mintCount > 1
+              ? `${integer(dev.mintCount)} mint transfers - first was ${amount(dev.firstMintAmount)}`
+              : 'Single mint transfer',
+        },
+        {
+          label: 'Deployer received',
+          value: amount(dev.devReceived),
+          sub: 'Everything the mint recipient ever took in',
+        },
         {
           label: 'Still held',
           value: amount(dev.devHolding),
@@ -529,7 +541,7 @@ function devPane(data) {
         {
           label: 'Moved out',
           value: amount(dev.devSold),
-          sub: `${percent(dev.devSoldShare, 2)} of the mint`,
+          sub: `${percent(dev.devSoldShare, 2)} of what it received`,
           tone: 'out',
         },
         { label: 'Mint block', value: blockNumber(dev.mintBlock), sub: dev.mintTs ? relativeTime(dev.mintTs) : '' },
