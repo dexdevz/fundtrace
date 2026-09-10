@@ -239,6 +239,177 @@ function mockWallet(target) {
   };
 }
 
+/** Mirrors the shape valueTrader returns on the server. */
+function tradeUsd(random, holder) {
+  const investedUsd = Number((200 + random() * 9000).toFixed(2));
+  const realizedUsd = Number((random() * investedUsd * 1.8).toFixed(2));
+  const currentValueUsd = Number((holder.balance * 0.0000042).toFixed(2));
+  const pnlUsd = Number((realizedUsd + currentValueUsd - investedUsd).toFixed(2));
+  const exits = Array.from({ length: Math.floor(random() * 3) }, () => ({
+    address: address(random),
+    usd: Number((random() * realizedUsd).toFixed(2)),
+    txCount: 1 + Math.floor(random() * 4),
+    lastBlock: 8_130_000 + Math.floor(random() * 900),
+  }));
+  return {
+    investedUsd,
+    realizedUsd,
+    currentValueUsd,
+    pnlUsd,
+    pnlPct: Number(((pnlUsd / investedUsd) * 100).toFixed(2)),
+    pricedBuyLegs: 1 + Math.floor(random() * 2),
+    totalBuyLegs: 2,
+    pricedSellLegs: Math.floor(random() * 2),
+    totalSellLegs: 2,
+    exits,
+    withdrawnUsd: exits.reduce((sum, e) => sum + e.usd, 0) || null,
+  };
+}
+
+
+/** Cheap stand-ins for the server's rollup() and buildFlowGraph(). */
+function mockRollup(traders) {
+  const priced = traders.filter((t) => t.pnlUsd !== null);
+  if (!priced.length) {
+    return { wallets: traders.length, priced: 0, investedUsd: null, realizedUsd: null, currentValueUsd: null, pnlUsd: null, pnlPct: null, winners: 0, losers: 0 };
+  }
+  const sum = (key) => Number(priced.reduce((a, t) => a + (t[key] || 0), 0).toFixed(2));
+  const investedUsd = sum('investedUsd');
+  const pnlUsd = sum('pnlUsd');
+  return {
+    wallets: traders.length,
+    priced: priced.length,
+    investedUsd,
+    realizedUsd: sum('realizedUsd'),
+    currentValueUsd: sum('currentValueUsd'),
+    pnlUsd,
+    pnlPct: investedUsd ? Number(((pnlUsd / investedUsd) * 100).toFixed(2)) : null,
+    winners: priced.filter((t) => t.pnlUsd > 0).length,
+    losers: priced.filter((t) => t.pnlUsd < 0).length,
+  };
+}
+
+function mockPnl(traders, clusters) {
+  const byAddress = new Map(traders.map((t) => [t.address, t]));
+  const clusterPnl = clusters.map((c) => ({
+    ...c,
+    ...mockRollup(c.wallets.map((w) => byAddress.get(w)).filter(Boolean)),
+  }));
+
+  const funders = new Map();
+  for (const t of traders) {
+    const key = t.funding.from;
+    if (!funders.has(key)) funders.set(key, []);
+    funders.get(key).push(t);
+  }
+  const funderPnl = [...funders.entries()].map(([address, members]) => {
+    const fundedNative = Number(members.reduce((a, m) => a + m.funding.value, 0).toFixed(8));
+    return {
+      address,
+      wallets: members.map((m) => m.address),
+      fundedNative,
+      fundedUsd: Number((fundedNative * 2460.55).toFixed(2)),
+      clusterIds: [...new Set(members.flatMap((m) => m.clusters.map((c) => c.id)))],
+      ...mockRollup(members),
+    };
+  });
+
+  const exits = new Map();
+  for (const t of traders) {
+    for (const e of t.exits) {
+      const entry = exits.get(e.address) || { address: e.address, receivedUsd: 0, txCount: 0, lastBlock: 0, from: [] };
+      entry.receivedUsd += e.usd;
+      entry.txCount += e.txCount;
+      entry.lastBlock = Math.max(entry.lastBlock, e.lastBlock);
+      entry.from.push(t);
+      exits.set(e.address, entry);
+    }
+  }
+  const exitPnl = [...exits.values()].map((entry) => {
+    const totals = mockRollup(entry.from);
+    return {
+      address: entry.address,
+      receivedUsd: Number(entry.receivedUsd.toFixed(2)),
+      txCount: entry.txCount,
+      lastBlock: entry.lastBlock,
+      sourceWallets: entry.from.map((t) => t.address),
+      sourceCount: entry.from.length,
+      attributedPnlUsd: totals.pnlUsd,
+      attributedInvestedUsd: totals.investedUsd,
+    };
+  }).sort((a, b) => b.receivedUsd - a.receivedUsd);
+
+  return { clusterPnl, funderPnl, exitPnl, overall: mockRollup(traders) };
+}
+
+function mockFlow(traders, clusters) {
+  const top = traders.slice(0, 14);
+  const keptExits = new Set([...new Set(top.flatMap((t) => t.exits.map((e) => e.address)))].slice(0, 12));
+  const clusterOf = new Map();
+  for (const c of clusters) for (const w of c.wallets) if (!clusterOf.has(w)) clusterOf.set(w, c);
+
+  const nodes = new Map();
+  const links = [];
+  const add = (id, lane, extra) => {
+    if (!nodes.has(id)) nodes.set(id, { id, lane, ...extra });
+    return nodes.get(id);
+  };
+
+  for (const t of top) {
+    const c = clusterOf.get(t.address) || null;
+    add(t.address, 2, {
+      kind: 'trader',
+      label: c ? c.id : 'TRADER',
+      cluster: c?.id || null,
+      clusterColor: c?.colorIndex ?? null,
+      investedUsd: t.investedUsd,
+      realizedUsd: t.realizedUsd,
+      currentValueUsd: t.currentValueUsd,
+      pnlUsd: t.pnlUsd,
+      pnlPct: t.pnlPct,
+      tokensIn: t.tokensIn,
+      remaining: t.remaining,
+      sniper: t.sniper,
+      timeCluster: t.timeCluster,
+      symbol: 'MOCK',
+    });
+    add(t.funding.from, 1, { kind: 'funder', label: 'FUNDER', cluster: c?.id || null });
+    links.push({ source: t.funding.from, target: t.address, kind: 'funding', native: t.funding.value, usd: Number((t.funding.value * 2460.55).toFixed(2)), block: t.funding.block });
+    if (t.depth2.from !== t.funding.from) {
+      add(t.depth2.from, 0, { kind: 'origin', label: 'ORIGIN' });
+      links.push({ source: t.depth2.from, target: t.funding.from, kind: 'origin', native: t.depth2.value, usd: Number((t.depth2.value * 2460.55).toFixed(2)), block: t.depth2.block });
+    }
+    for (const e of t.exits) {
+      if (!keptExits.has(e.address)) continue;
+      add(e.address, 3, { kind: 'exit', label: 'EXIT' });
+      links.push({ source: t.address, target: e.address, kind: 'exit', usd: e.usd, txCount: e.txCount, block: e.lastBlock });
+    }
+  }
+
+  for (const n of nodes.values()) {
+    if (n.kind === 'exit') {
+      const incoming = links.filter((l) => l.target === n.id);
+      n.receivedUsd = Number(incoming.reduce((a, l) => a + (l.usd || 0), 0).toFixed(2));
+      n.sourceCount = new Set(incoming.map((l) => l.source)).size;
+      n.attributedPnlUsd = mockRollup(top.filter((t) => t.exits.some((e) => e.address === n.id))).pnlUsd;
+    } else if (n.kind !== 'trader') {
+      const outgoing = links.filter((l) => l.source === n.id);
+      n.fundedUsd = Number(outgoing.reduce((a, l) => a + (l.usd || 0), 0).toFixed(2));
+      n.fundedCount = new Set(outgoing.map((l) => l.target)).size;
+      n.attributedPnlUsd = mockRollup(top.filter((t) => t.funding.from === n.id || t.depth2.from === n.id)).pnlUsd;
+    }
+  }
+
+  return {
+    nodes: [...nodes.values()],
+    links: links.filter((l) => nodes.has(l.source) && nodes.has(l.target)),
+    lanes: ['Origin source', 'Direct funder', 'Trader', 'Exit wallet'],
+    tradersShown: top.length,
+    tradersTotal: traders.length,
+    hiddenExits: 0,
+  };
+}
+
 function mockToken(target) {
   const random = rng(target);
   const supply = 1_000_000_000;
@@ -285,17 +456,11 @@ function mockToken(target) {
       firstTs: holder.firstTs,
       blocksSinceMint: holder.blocksSinceMint,
       sniper: holder.blocksSinceMint < 25,
-      nativeSpent: Number((random() * 6).toFixed(6)),
-      nativeVerifiedTxs: 1 + Math.floor(random() * 3),
-      nativeSampledTxs: 4,
       funding: { from: source, value: Number((random() * 3).toFixed(6)), block: 8_099_000 + index * 3, hash: hash(random) },
       depth2: { from: clusterSources[0], value: Number((random() * 9).toFixed(6)), block: 8_090_000, hash: hash(random) },
       clusters: [],
       timeCluster: null,
-      investedUsd: null,
-      currentValueUsd: null,
-      pnlUsd: null,
-      pnlPct: null,
+      ...tradeUsd(random, holder),
     };
   });
 
@@ -437,6 +602,22 @@ function mockToken(target) {
     clusters,
     timeClusters,
     bubblemap: { nodes, links },
+    flow: mockFlow(traders, clusters),
+    pnl: mockPnl(traders, clusters),
+    pricing: {
+      source: 'dexscreener',
+      asOf: Date.now(),
+      chain: 'robinhood',
+      nativeSymbol: 'ETH',
+      nativeUsd: 2460.55,
+      tokenUsd: 0.0000042,
+      tokenLiquidityUsd: 112068,
+      tokenDex: 'uniswap',
+      tokenPriceChange24h: -12.4,
+      tokenVolume24h: 486210,
+      tokenFdv: 4200,
+      pricedAssets: 4,
+    },
     timeline: timeline(random, 48, 8_099_000),
     transfers,
     risk: {

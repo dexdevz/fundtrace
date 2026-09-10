@@ -25,8 +25,10 @@ two Vercel serverless functions that read indexed chain data through Alchemy.
 | --- | --- |
 | Overview | Minted/circulating/burned supply, holder count, top-10 and top-50 share, Gini, HHI, sniper count, activity histogram |
 | Bubblemap | Force-directed map — bubble area is supply share, colour is funding cluster, edges are weighted token transfers. Drag, pinch-zoom, click to isolate a wallet, with a docked inspector |
+| Fund Flow | Start-to-end tracer: origin source → direct funder → trader → exit wallet in ordered lanes, with USD on every link and PNL on every node. Click any wallet to isolate its whole chain |
+| PNL | Cumulative PNL by funding cluster, by funding source, and by exit wallet — invested, realized, still holding, net, and the winner/loser split |
 | Holders | Balance, supply share, received/sent, buys/sells, counterparties, first seen, blocks after mint, behaviour tags |
-| Top Traders | Ranked by provable native capital deployed; links, tokens in/out, remaining, sold %, entry block, plus a per-trader funding trace |
+| Top Traders | Ranked by capital deployed; invested, realized, still holding, PNL, value moved out, links, tokens in/out, sold %, entry block, plus a per-trader funding trace |
 | Clusters | Wallets grouped by shared L1/L2 funder, and timing groups funded inside a 60-block window |
 | Deployer | Mint recipient, mint sender, amount, still held vs moved out, mint block and transaction |
 | Transfers | The raw transfer ledger with per-transfer supply share |
@@ -41,13 +43,43 @@ multi-hop funding chains, wallets sprayed from one funder, tight-block-window
 funding, pass-through wallets, single-counterparty relays, supply concentration,
 deployer behaviour and sniper entries. They describe **patterns, not intent**.
 
-### On USD and PNL
+### How USD and PNL are computed
 
-The trader table has Invested USD and PNL USD columns that are always blank.
-That is deliberate. Robinhood Chain has no verifiable quote-price feed wired
-into this build, so those numbers cannot be computed honestly — and FundTrace
-does not print a number it cannot prove. `Verified native in` only counts native
-value a wallet itself sent on its own token-entry transactions.
+Prices come from **DexScreener**, which indexes Robinhood Chain under the slug
+`robinhood`. No key or account is needed. For each token the deepest pool wins,
+since a thin pool is the easy one to push around.
+
+Cost basis is reconstructed from what each wallet actually put on the wire:
+
+- For every transaction where a wallet **received** the scanned token, whatever
+  else it **sent** in that same transaction is the purchase leg.
+- For every transaction where it **sent** the token, whatever it **received** is
+  the sale leg.
+- Anything it sent outside a purchase is a withdrawal to an **exit wallet**.
+
+Then:
+
+```
+PNL = realized proceeds + current value of tokens still held − invested
+```
+
+Two honest caveats, both surfaced in the UI:
+
+1. **Leg amounts are historical and exact; prices are current.** USD on an older
+   trade in a volatile quote asset approximates the value at trade time. Legs
+   quoted in a stablecoin are exact.
+2. **A cell stays blank when a leg cannot be priced.** Unpriced never renders as
+   zero — a confident zero is worse than an honest dash.
+
+Cumulative PNL is rolled up three ways: by funding **cluster** (wallets financed
+from one source, totalled as a single book), by funding **source** (every backer
+and how the wallets it financed performed), and by **exit wallet** (where the
+money ended up, plus the combined PNL of the wallets that sent it — labelled
+*attributed*, since an exit wallet did not necessarily trade).
+
+Token contract addresses are sent to DexScreener to resolve prices. They are
+public on-chain identifiers, and no wallet address is ever sent. Set
+`PRICE_SOURCE=none` to switch pricing off entirely.
 
 ## Environment variables
 
@@ -59,6 +91,10 @@ local `.env` copied from `.env.example`.
 | `ALCHEMY_API_KEY` | **Yes** | — | Alchemy key with Robinhood Chain mainnet enabled. Aliases accepted: `ALCHEMY_HOOD_KEY`, `HOOD_ALCHEMY_KEY`, `ALCHEMY_KEY` |
 | `ALCHEMY_RPC_URL` | No | `https://robinhood-mainnet.g.alchemy.com/v2/` | JSON-RPC base URL; the key is appended to it |
 | `EXPLORER_URL` | No | `https://robinhoodchain.blockscout.com` | Explorer used for every address and tx link |
+| `PRICE_SOURCE` | No | `dexscreener` | Set to `none` to disable pricing; USD fields then stay blank |
+| `DEXSCREENER_CHAIN` | No | `robinhood` | DexScreener's chain slug |
+| `NATIVE_PRICE_TOKEN` | No | WETH | Token whose price stands in for native ETH |
+| `NATIVE_SYMBOL` | No | `ETH` | Label for the native asset |
 | `SCAN_BUDGET_MS` | No | `50000` | Wall-clock budget for one scan. Keep it under the function `maxDuration` (60s) so partial results still serialise |
 
 `GET /api/health` reports whether the key is configured and the chain is
@@ -78,6 +114,13 @@ ALCHEMY_API_KEY=your_key npm run dev
 ```
 
 Serves the same app against real chain data.
+
+```bash
+npm test
+```
+
+Runs the unit tests over swap-leg classification, PNL valuation and the
+concentration metrics - the logic that is easiest to get quietly wrong.
 
 The dev server is plain Node with no dependencies; `vercel dev` also works if
 you prefer to exercise the real Vercel runtime.
@@ -105,6 +148,7 @@ assets/js/
   viz/force.js             Dependency-free force-directed layout
   viz/graph.js             Shared interactive graph surface
   viz/bubblemap.js         Token bubblemap
+  viz/flow.js              Start-to-end fund-flow tracer (layered layout)
   viz/trace.js             Funding trace graph
   viz/timeline.js          Diverging activity histogram
   views/wallet.js          Wallet tabs
@@ -115,10 +159,13 @@ api/
   _lib/rpc.js              Alchemy client: retries, concurrency, time budget
   _lib/wallet.js           Wallet analyzer
   _lib/token.js            Token analyzer
+  _lib/trades.js           Swap-leg classification and PNL valuation
+  _lib/prices.js           DexScreener price resolution
   _lib/util.js             Coercion, concentration metrics, scoring
 scripts/
   dev-server.js            Local static + API server
   mock.js                  Deterministic fixtures for --mock
+  test.js                  Unit tests for leg classification and PNL
 ```
 
 ### Notes on the visualisation colours
@@ -140,3 +187,9 @@ cluster id as a direct label, so identity never depends on colour alone.
 - Funding traces follow the *first* external credit at each hop. That is the
   usual origin, but a wallet funded from several sources has more ancestry than
   one chain can show.
+- PNL covers the ranked traders, not every wallet that ever touched the token,
+  and the fund-flow graph shows the largest of those plus their largest exits.
+  The PNL tab carries the full exit list.
+- A wallet that acquired tokens without a priced counter-leg (an airdrop, an
+  OTC transfer, a bridge) has no cost basis, so its PNL is blank rather than
+  counted as pure profit.

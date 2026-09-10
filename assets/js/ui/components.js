@@ -2,7 +2,15 @@
 
 import { addressUrl, txUrl } from '../api.js';
 import { copyText, el, icon } from '../dom.js';
-import { amount, escapeHtml, percent, shortAddress, shortHash } from '../format.js';
+import {
+  amount,
+  escapeHtml,
+  percent,
+  shortAddress,
+  shortHash,
+  usd,
+  usdSigned,
+} from '../format.js';
 
 export function panel({ title, subtitle, actions, body, flush = false, id }) {
   const head = el('div', { class: 'panel__head' }, [
@@ -152,6 +160,36 @@ export function signed(value, { suffix = '' } = {}) {
     class: `${cls} num`,
     text: `${n > 0 ? '+' : ''}${amount(n, 6)}${suffix}`,
   });
+}
+
+/** Signed USD with gain/loss colour. Blank stays blank - never a coloured zero. */
+export function pnlCell(value, { pct = null } = {}) {
+  if (value === null || value === undefined) {
+    return el('span', { class: 'muted', text: '-' });
+  }
+  const n = Number(value);
+  const tone = n > 0 ? 'val-pos' : n < 0 ? 'val-neg' : 'muted';
+  const node = el('span', { class: `${tone} num`, text: usdSigned(n) });
+  if (pct !== null && pct !== undefined && Number.isFinite(Number(pct))) {
+    node.append(
+      el('span', { class: 'muted', style: 'margin-left:.35rem', text: `(${percent(pct, 1)})` })
+    );
+  }
+  return node;
+}
+
+export function usdCell(value) {
+  if (value === null || value === undefined) return el('span', { class: 'muted', text: '-' });
+  return el('span', { class: 'num', text: usd(value) });
+}
+
+/** Winners/losers split for a group of wallets. */
+export function winLossCell(totals) {
+  if (!totals || !totals.priced) return el('span', { class: 'muted', text: '-' });
+  return el('span', { class: 'badgelist' }, [
+    el('span', { class: 'badge badge--good', text: `${totals.winners} up` }),
+    el('span', { class: 'badge badge--critical', text: `${totals.losers} down` }),
+  ]);
 }
 
 const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };

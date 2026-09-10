@@ -286,8 +286,24 @@ function buildPnlRollups(traders, clusters, nativeUsd) {
  * where it went". Links carry USD so the picture is quantitative, not just
  * topological.
  */
-function buildFlowGraph({ traders, clusters, nativeUsd, tokenSymbol, limit = 18 }) {
+function buildFlowGraph({ traders, clusters, nativeUsd, tokenSymbol, limit = 14, exitLimit = 12 }) {
   const top = traders.slice(0, limit);
+
+  // Keep only the largest exits overall. The flow graph is for reading the
+  // shape of the movement in one view; the PNL tab carries every exit wallet.
+  const exitTotals = new Map();
+  for (const trader of top) {
+    for (const exit of trader.exits || []) {
+      exitTotals.set(exit.address, (exitTotals.get(exit.address) || 0) + (exit.usd || 0));
+    }
+  }
+  const keptExits = new Set(
+    [...exitTotals.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, exitLimit)
+      .map(([address]) => address)
+  );
+  const hiddenExits = exitTotals.size - keptExits.size;
   const nodes = new Map();
   const links = [];
 
@@ -367,6 +383,7 @@ function buildFlowGraph({ traders, clusters, nativeUsd, tokenSymbol, limit = 18 
     }
 
     for (const exit of trader.exits || []) {
+      if (!keptExits.has(exit.address)) continue;
       addNode(exit.address, 3, { kind: 'exit', label: 'EXIT' });
       links.push({
         source: trader.address,
@@ -422,6 +439,9 @@ function buildFlowGraph({ traders, clusters, nativeUsd, tokenSymbol, limit = 18 
       native: l.native ? round(l.native, 8) : null,
     })),
     lanes: ['Origin source', 'Direct funder', 'Trader', 'Exit wallet'],
+    tradersShown: top.length,
+    tradersTotal: traders.length,
+    hiddenExits: Math.max(0, hiddenExits),
   };
 }
 
