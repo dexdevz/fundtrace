@@ -91,7 +91,43 @@ export function usd(value) {
   if (value === null || value === undefined) return '-';
   const n = Number(value);
   if (!Number.isFinite(n)) return '-';
-  return `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  // The sign belongs outside the symbol: -$1,200, never $-1,200.
+  const sign = n < 0 ? '-' : '';
+  return `${sign}$${Math.abs(n).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+}
+
+/** A unit price, which for a memecoin is often far below a cent. */
+export function usdPrice(value) {
+  if (value === null || value === undefined) return '-';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '-';
+  if (n === 0) return '$0';
+  if (n >= 1) return `$${n.toLocaleString(undefined, { maximumFractionDigits: 4 })}`;
+  // Keep four significant digits so a 0.0000042 price is not shown as $0.
+  return `$${n.toPrecision(4).replace(/0+$/, '').replace(/\.$/, '')}`;
+}
+
+/** Compact USD for dense surfaces - graph labels, node badges, tiles. */
+export function usdCompact(value) {
+  if (value === null || value === undefined) return '-';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '-';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  if (abs >= 1) return `${sign}$${abs.toFixed(2)}`;
+  if (abs === 0) return '$0';
+  return `${sign}$${abs.toPrecision(2)}`;
+}
+
+/** Signed USD, for anything that can be a gain or a loss. */
+export function usdSigned(value) {
+  if (value === null || value === undefined) return '-';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '-';
+  return `${n > 0 ? '+' : ''}${usd(n)}`;
 }
 
 export function escapeHtml(value) {

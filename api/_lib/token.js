@@ -4,11 +4,12 @@
  */
 
 import { assetTransfers, pool } from './rpc.js';
+import { resolvePrices } from './prices.js';
+import { classifyLegs, fetchWalletLegs, rollup, valueTrader } from './trades.js';
 import {
   ZERO,
   gini,
   hhi,
-  hexToEth,
   hexToNumber,
   histogram,
   isBurn,
@@ -20,7 +21,7 @@ import {
   round,
 } from './util.js';
 
-const MAX_TRADERS = 40;
+const MAX_TRADERS = 30;
 const MAX_HOLDERS = 150;
 const SNIPER_BLOCK_WINDOW = 25;
 const TIME_CLUSTER_SPAN = 60;
@@ -43,7 +44,8 @@ function buildLedger(transfers, token) {
         firstTs: null,
         lastTs: null,
         counterparties: new Set(),
-        received: [],
+        inHashes: new Set(),
+        outHashes: new Set(),
       };
       wallets.set(address, entry);
     }
@@ -72,9 +74,7 @@ function buildLedger(transfers, token) {
       entry.lastBlock = Math.max(entry.lastBlock, t.block);
       if (!entry.firstTs) entry.firstTs = t.ts;
       entry.lastTs = t.ts || entry.lastTs;
-      if (entry.received.length < 8) {
-        entry.received.push({ hash: t.hash, block: t.block, value: t.value, from: t.from });
-      }
+      if (entry.inHashes.size < 400) entry.inHashes.add(t.hash);
     }
     if (t.from && t.from !== ZERO && t.from !== token) {
       const entry = ensure(t.from);
@@ -86,6 +86,7 @@ function buildLedger(transfers, token) {
       entry.lastBlock = Math.max(entry.lastBlock, t.block);
       if (!entry.firstTs) entry.firstTs = t.ts;
       entry.lastTs = t.ts || entry.lastTs;
+      if (entry.outHashes.size < 400) entry.outHashes.add(t.hash);
     }
   }
 
@@ -108,29 +109,6 @@ async function firstFunding(rpc, address) {
   ]);
   const hit = (result?.transfers || []).find((t) => t.from && lower(t.from) !== ZERO);
   return hit ? normalizeTransfer(hit) : null;
-}
-
-/**
- * Native value the wallet itself put on the wire when it received tokens.
- * Only counts when the wallet is `tx.from` - anything else is not provably theirs.
- */
-async function verifiedNativeSpend(rpc, wallet, receipts) {
-  let total = 0;
-  let verifiedTxs = 0;
-  const sample = receipts.slice(0, 4);
-  const results = await pool(sample, 4, (receipt) =>
-    rpc.soft('eth_getTransactionByHash', [receipt.hash])
-  );
-  for (const tx of results) {
-    if (!tx) continue;
-    if (lower(tx.from) !== wallet) continue;
-    const value = hexToEth(tx.value);
-    if (value > 0) {
-      total += value;
-      verifiedTxs++;
-    }
-  }
-  return { nativeSpent: round(total, 8), verifiedTxs, sampledTxs: sample.length };
 }
 
 /** Group traders that share an L1 or L2 funding source. */
@@ -204,6 +182,269 @@ function buildTimeClusters(traders, clusters) {
   return timeClusters;
 }
 
+/**
+ * Cumulative PNL by funding cluster, by funding source, and by exit wallet.
+ *
+ * A cluster's PNL is the sum of its members'. A funding source's is the sum of
+ * every wallet it financed - including sources that funded only one wallet, so
+ * a single large backer is not hidden. An exit wallet did not necessarily trade
+ * itself, so it carries the USD it received plus the PNL of the wallets that
+ * paid it, labelled as attributed rather than earned.
+ */
+function buildPnlRollups(traders, clusters, nativeUsd) {
+  const byAddress = new Map(traders.map((t) => [t.address, t]));
+
+  const clusterPnl = clusters
+    .map((cluster) => {
+      const members = cluster.wallets.map((w) => byAddress.get(w)).filter(Boolean);
+      return {
+        id: cluster.id,
+        level: cluster.level,
+        source: cluster.source,
+        size: cluster.size,
+        colorIndex: cluster.colorIndex,
+        wallets: cluster.wallets,
+        ...rollup(members),
+      };
+    })
+    .sort((a, b) => Math.abs(b.pnlUsd || 0) - Math.abs(a.pnlUsd || 0));
+
+  const funderGroups = new Map();
+  for (const trader of traders) {
+    const source = trader.funding?.from;
+    if (!source) continue;
+    if (!funderGroups.has(source)) funderGroups.set(source, []);
+    funderGroups.get(source).push(trader);
+  }
+
+  const funderPnl = [...funderGroups.entries()]
+    .map(([address, members]) => ({
+      address,
+      wallets: members.map((m) => m.address),
+      fundedUsd:
+        nativeUsd === null
+          ? null
+          : round(members.reduce((sum, m) => sum + (m.funding?.value || 0), 0) * nativeUsd, 2),
+      fundedNative: round(
+        members.reduce((sum, m) => sum + (m.funding?.value || 0), 0),
+        8
+      ),
+      clusterIds: [...new Set(members.flatMap((m) => (m.clusters || []).map((c) => c.id)))],
+      ...rollup(members),
+    }))
+    .sort((a, b) => Math.abs(b.pnlUsd || 0) - Math.abs(a.pnlUsd || 0));
+
+  const exitGroups = new Map();
+  for (const trader of traders) {
+    for (const exit of trader.exits || []) {
+      const entry = exitGroups.get(exit.address) || {
+        address: exit.address,
+        receivedUsd: 0,
+        priced: 0,
+        txCount: 0,
+        lastBlock: 0,
+        from: [],
+      };
+      if (exit.usd !== null) {
+        entry.receivedUsd += exit.usd;
+        entry.priced++;
+      }
+      entry.txCount += exit.txCount;
+      entry.lastBlock = Math.max(entry.lastBlock, exit.lastBlock);
+      entry.from.push(trader);
+      exitGroups.set(exit.address, entry);
+    }
+  }
+
+  const exitPnl = [...exitGroups.values()]
+    .map((entry) => {
+      const feeders = entry.from;
+      const totals = rollup(feeders);
+      return {
+        address: entry.address,
+        receivedUsd: entry.priced ? round(entry.receivedUsd, 2) : null,
+        txCount: entry.txCount,
+        lastBlock: entry.lastBlock || null,
+        sourceWallets: feeders.map((t) => t.address),
+        sourceCount: feeders.length,
+        // The exit wallet did not trade; this is the PNL of the wallets paying it.
+        attributedPnlUsd: totals.pnlUsd,
+        attributedInvestedUsd: totals.investedUsd,
+      };
+    })
+    .sort((a, b) => (b.receivedUsd || 0) - (a.receivedUsd || 0))
+    .slice(0, 60);
+
+  return { clusterPnl, funderPnl, exitPnl, overall: rollup(traders) };
+}
+
+/**
+ * Start-to-end fund-flow graph for the top traders.
+ *
+ * Four ordered lanes - origin source, direct funder, trader, exit wallet - so
+ * one screen reads left to right as "where the money came from, who traded it,
+ * where it went". Links carry USD so the picture is quantitative, not just
+ * topological.
+ */
+function buildFlowGraph({ traders, clusters, nativeUsd, tokenSymbol, limit = 14, exitLimit = 12 }) {
+  const top = traders.slice(0, limit);
+
+  // Keep only the largest exits overall. The flow graph is for reading the
+  // shape of the movement in one view; the PNL tab carries every exit wallet.
+  const exitTotals = new Map();
+  for (const trader of top) {
+    for (const exit of trader.exits || []) {
+      exitTotals.set(exit.address, (exitTotals.get(exit.address) || 0) + (exit.usd || 0));
+    }
+  }
+  const keptExits = new Set(
+    [...exitTotals.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, exitLimit)
+      .map(([address]) => address)
+  );
+  const hiddenExits = exitTotals.size - keptExits.size;
+  const nodes = new Map();
+  const links = [];
+
+  const clusterOf = new Map();
+  for (const cluster of clusters) {
+    for (const wallet of cluster.wallets) {
+      if (!clusterOf.has(wallet)) clusterOf.set(wallet, cluster);
+    }
+  }
+
+  const addNode = (id, lane, extra = {}) => {
+    if (!id) return null;
+    const existing = nodes.get(id);
+    if (existing) {
+      // A wallet can be both a funder and a trader; keep the earliest lane.
+      existing.lane = Math.min(existing.lane, lane);
+      Object.assign(existing, { ...extra, lane: existing.lane });
+      return existing;
+    }
+    const node = { id, lane, ...extra };
+    nodes.set(id, node);
+    return node;
+  };
+
+  const nativeUsdOf = (value) => (nativeUsd === null || !value ? null : round(value * nativeUsd, 2));
+
+  for (const trader of top) {
+    const cluster = clusterOf.get(trader.address) || null;
+
+    addNode(trader.address, 2, {
+      kind: 'trader',
+      label: cluster ? cluster.id : 'TRADER',
+      cluster: cluster?.id || null,
+      clusterColor: cluster?.colorIndex ?? null,
+      investedUsd: trader.investedUsd,
+      realizedUsd: trader.realizedUsd,
+      currentValueUsd: trader.currentValueUsd,
+      pnlUsd: trader.pnlUsd,
+      pnlPct: trader.pnlPct,
+      tokensIn: trader.tokensIn,
+      remaining: trader.remaining,
+      sniper: trader.sniper,
+      timeCluster: trader.timeCluster,
+      symbol: tokenSymbol,
+    });
+
+    const funder = trader.funding?.from || null;
+    const origin = trader.depth2?.from || null;
+
+    if (funder) {
+      addNode(funder, 1, {
+        kind: 'funder',
+        label: 'FUNDER',
+        cluster: cluster?.id || null,
+        clusterColor: cluster?.colorIndex ?? null,
+      });
+      links.push({
+        source: funder,
+        target: trader.address,
+        kind: 'funding',
+        native: trader.funding.value,
+        usd: nativeUsdOf(trader.funding.value),
+        block: trader.funding.block,
+      });
+    }
+
+    if (origin && funder && origin !== funder) {
+      addNode(origin, 0, { kind: 'origin', label: 'ORIGIN' });
+      links.push({
+        source: origin,
+        target: funder,
+        kind: 'origin',
+        native: trader.depth2.value,
+        usd: nativeUsdOf(trader.depth2.value),
+        block: trader.depth2.block,
+      });
+    }
+
+    for (const exit of trader.exits || []) {
+      if (!keptExits.has(exit.address)) continue;
+      addNode(exit.address, 3, { kind: 'exit', label: 'EXIT' });
+      links.push({
+        source: trader.address,
+        target: exit.address,
+        kind: 'exit',
+        usd: exit.usd,
+        txCount: exit.txCount,
+        block: exit.lastBlock,
+      });
+    }
+  }
+
+  // Roll up USD onto exit and funder nodes so each lane totals correctly.
+  for (const node of nodes.values()) {
+    if (node.kind === 'exit') {
+      const incoming = links.filter((l) => l.target === node.id);
+      const priced = incoming.filter((l) => l.usd !== null);
+      node.receivedUsd = priced.length ? round(priced.reduce((s, l) => s + l.usd, 0), 2) : null;
+      node.sourceCount = new Set(incoming.map((l) => l.source)).size;
+      node.attributedPnlUsd = rollup(
+        top.filter((t) => (t.exits || []).some((e) => e.address === node.id))
+      ).pnlUsd;
+    }
+    if (node.kind === 'funder' || node.kind === 'origin') {
+      const outgoing = links.filter((l) => l.source === node.id);
+      const priced = outgoing.filter((l) => l.usd !== null);
+      node.fundedUsd = priced.length ? round(priced.reduce((s, l) => s + l.usd, 0), 2) : null;
+      node.fundedCount = new Set(outgoing.map((l) => l.target)).size;
+      const funded = top.filter((t) => t.funding?.from === node.id || t.depth2?.from === node.id);
+      node.attributedPnlUsd = rollup(funded).pnlUsd;
+    }
+  }
+
+  // Dedupe links that repeat across traders sharing a funder.
+  const merged = new Map();
+  for (const link of links) {
+    const key = `${link.source}>${link.target}>${link.kind}`;
+    const existing = merged.get(key);
+    if (!existing) {
+      merged.set(key, { ...link });
+      continue;
+    }
+    existing.usd = existing.usd === null && link.usd === null ? null : (existing.usd || 0) + (link.usd || 0);
+    existing.native = (existing.native || 0) + (link.native || 0);
+    existing.txCount = (existing.txCount || 0) + (link.txCount || 0);
+  }
+
+  return {
+    nodes: [...nodes.values()],
+    links: [...merged.values()].map((l) => ({
+      ...l,
+      usd: l.usd === null ? null : round(l.usd, 2),
+      native: l.native ? round(l.native, 8) : null,
+    })),
+    lanes: ['Origin source', 'Direct funder', 'Trader', 'Exit wallet'],
+    tradersShown: top.length,
+    tradersTotal: traders.length,
+    hiddenExits: Math.max(0, hiddenExits),
+  };
+}
+
 function buildBubblemap({ holders, traders, clusters, transfers, dev, supply }) {
   const clusterByWallet = new Map();
   for (const cluster of clusters) {
@@ -261,7 +502,7 @@ function buildBubblemap({ holders, traders, clusters, transfers, dev, supply }) 
   return { nodes, links };
 }
 
-function buildRisk({ stats, dev, clusters, timeClusters, snipers, supply }) {
+function buildRisk({ stats, dev, clusters, timeClusters, snipers, supply, pnl }) {
   const flags = [];
 
   if (stats.top10Share !== null && stats.top10Share >= 80) {
@@ -330,6 +571,16 @@ function buildRisk({ stats, dev, clusters, timeClusters, snipers, supply }) {
       severity: 'medium',
       label: `${snipers} wallets entered within ${SNIPER_BLOCK_WINDOW} blocks of the mint`,
       detail: 'Early entries this close to launch are usually automated.',
+    });
+  }
+
+  const topCluster = pnl?.clusterPnl?.[0];
+  if (topCluster && topCluster.pnlUsd !== null && topCluster.pnlUsd > 0 && topCluster.size >= 3) {
+    flags.push({
+      id: 'cluster-profit',
+      severity: 'high',
+      label: `Cluster ${topCluster.id} is up $${Math.round(topCluster.pnlUsd).toLocaleString()} across ${topCluster.size} wallets`,
+      detail: 'A coordinated group of wallets is profitable on this token as a bloc.',
     });
   }
 
@@ -451,12 +702,13 @@ export async function analyzeToken(rpc, contract) {
     .sort((a, b) => b.inflow + b.outflow - (a.inflow + a.outflow))
     .slice(0, MAX_TRADERS);
 
+  // Pull each candidate's funding source and its full transfer legs in one pass.
   const traders = await pool(candidates, 6, async (wallet) => {
-    const [funding, spend] = await Promise.all([
+    const [funding, legs] = await Promise.all([
       firstFunding(rpc, wallet.address),
-      rpc.deadline.expired(12000)
-        ? Promise.resolve({ nativeSpent: 0, verifiedTxs: 0, sampledTxs: 0 })
-        : verifiedNativeSpend(rpc, wallet.address, wallet.received),
+      rpc.deadline.expired(14000)
+        ? Promise.resolve({ sent: [], received: [] })
+        : fetchWalletLegs(rpc, wallet.address).catch(() => ({ sent: [], received: [] })),
     ]);
     const held = Math.max(0, wallet.balance);
     const soldShare = wallet.inflow > 0 ? (wallet.outflow / wallet.inflow) * 100 : null;
@@ -478,9 +730,6 @@ export async function analyzeToken(rpc, contract) {
         !!mintBlock &&
         Number.isFinite(wallet.firstBlock) &&
         wallet.firstBlock - mintBlock <= SNIPER_BLOCK_WINDOW,
-      nativeSpent: spend.nativeSpent,
-      nativeVerifiedTxs: spend.verifiedTxs,
-      nativeSampledTxs: spend.sampledTxs,
       funding: funding
         ? {
             from: funding.from,
@@ -492,11 +741,8 @@ export async function analyzeToken(rpc, contract) {
         : null,
       clusters: [],
       timeCluster: null,
-      // USD-denominated fields stay null until a verifiable quote source exists.
-      investedUsd: null,
-      currentValueUsd: null,
-      pnlUsd: null,
-      pnlPct: null,
+      _legs: legs,
+      _ledger: wallet,
     };
   });
 
@@ -519,9 +765,63 @@ export async function analyzeToken(rpc, contract) {
 
   const clusters = buildClusters(traders);
   const timeClusters = buildTimeClusters(traders, clusters);
+
+  // ---- Pricing and PNL -------------------------------------------------
+  //
+  // Classify every trader's legs first so we know which assets need a quote,
+  // then price them all in one batched call, then value the legs.
+
+  const classified = new Map();
+  const assetsToPrice = new Set([token]);
+
+  for (const trader of traders) {
+    const legs = classifyLegs({
+      sent: trader._legs.sent,
+      received: trader._legs.received,
+      inHashes: trader._ledger.inHashes,
+      outHashes: trader._ledger.outHashes,
+      token,
+      wallet: trader.address,
+      pools: new Set(),
+    });
+    classified.set(trader.address, legs);
+    for (const asset of legs.assets) if (asset) assetsToPrice.add(asset);
+  }
+
+  const pricing = await resolvePrices([...assetsToPrice], rpc.deadline);
+  const tokenPrice = pricing.prices.get(token) || null;
+  const tokenUsd = tokenPrice?.usd ?? null;
+
+  // Re-classify now that pool addresses are known, so a swap counterparty is
+  // never mistaken for a wallet the trader withdrew to.
+  for (const trader of traders) {
+    const legs = classifyLegs({
+      sent: trader._legs.sent,
+      received: trader._legs.received,
+      inHashes: trader._ledger.inHashes,
+      outHashes: trader._ledger.outHashes,
+      token,
+      wallet: trader.address,
+      pools: pricing.pools,
+    });
+    Object.assign(
+      trader,
+      valueTrader({
+        legs,
+        remaining: trader.remaining,
+        tokenUsd,
+        prices: pricing.prices,
+        nativeUsd: pricing.nativeUsd,
+      })
+    );
+    delete trader._legs;
+    delete trader._ledger;
+  }
+
+  // Biggest capital deployed first, then the wallets that look coordinated.
   traders.sort(
     (a, b) =>
-      b.nativeSpent - a.nativeSpent ||
+      (b.investedUsd || 0) - (a.investedUsd || 0) ||
       (b.clusters?.length || 0) - (a.clusters?.length || 0) ||
       b.tokensIn - a.tokensIn
   );
@@ -549,6 +849,14 @@ export async function analyzeToken(rpc, contract) {
   };
 
   const bubblemap = buildBubblemap({ holders, traders, clusters, transfers, dev, supply });
+
+  const pnl = buildPnlRollups(traders, clusters, pricing.nativeUsd);
+  const flow = buildFlowGraph({
+    traders,
+    clusters,
+    nativeUsd: pricing.nativeUsd,
+    tokenSymbol: meta.symbol || 'TOKEN',
+  });
 
   const timeline = histogram(
     transfers.map((t) => ({
@@ -578,12 +886,28 @@ export async function analyzeToken(rpc, contract) {
     clusters,
     timeClusters,
     bubblemap,
+    flow,
+    pnl,
+    pricing: {
+      source: pricing.source,
+      asOf: pricing.asOf,
+      chain: pricing.chain,
+      nativeSymbol: pricing.nativeSymbol,
+      nativeUsd: pricing.nativeUsd,
+      tokenUsd,
+      tokenLiquidityUsd: tokenPrice?.liquidityUsd ?? null,
+      tokenDex: tokenPrice?.dex ?? null,
+      tokenPriceChange24h: tokenPrice?.priceChange24h ?? null,
+      tokenVolume24h: tokenPrice?.volume24h ?? null,
+      tokenFdv: tokenPrice?.fdv ?? null,
+      pricedAssets: pricing.prices.size,
+    },
     timeline,
     transfers: transfers
       .slice(-500)
       .reverse()
       .map((t) => ({ ...t, value: round(t.value, 8), share: pct(t.value, supply) })),
-    risk: buildRisk({ stats, dev, clusters, timeClusters, snipers, supply }),
+    risk: buildRisk({ stats, dev, clusters, timeClusters, snipers, supply, pnl }),
     rpcCalls: rpc.calls,
   };
 }

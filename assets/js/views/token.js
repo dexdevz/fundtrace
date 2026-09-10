@@ -5,13 +5,15 @@ import { el } from '../dom.js';
 import {
   amount,
   blockNumber,
-  exact,
   integer,
   percent,
   relativeTime,
   shortAddress,
   timestamp,
   usd,
+  usdCompact,
+  usdPrice,
+  usdSigned,
 } from '../format.js';
 import {
   addressCell,
@@ -20,13 +22,17 @@ import {
   hashCell,
   note,
   panel,
+  pnlCell,
   riskPanel,
   shareCell,
   tagList,
   tiles,
+  usdCell,
+  winLossCell,
 } from '../ui/components.js';
 import { dataTable } from '../ui/table.js';
 import { bubbleInspector, renderBubblemap } from '../viz/bubblemap.js';
+import { renderFlow } from '../viz/flow.js';
 import { renderTimeline } from '../viz/timeline.js';
 
 export function tokenTabs(data) {
@@ -38,6 +44,13 @@ export function tokenTabs(data) {
       count: data.bubblemap?.nodes?.length || 0,
       render: () => bubblemapPane(data),
     },
+    {
+      id: 'flow',
+      label: 'Fund Flow',
+      count: data.flow?.nodes?.length || 0,
+      render: () => flowPane(data),
+    },
+    { id: 'pnl', label: 'PNL', render: () => pnlPane(data) },
     { id: 'holders', label: 'Holders', count: data.holders.length, render: () => holdersPane(data) },
     { id: 'traders', label: 'Top Traders', count: data.traders.length, render: () => tradersPane(data) },
     {
@@ -164,6 +177,229 @@ function bubblemapPane(data) {
   ]);
 }
 
+/** Provenance strip: what the USD figures are actually based on. */
+function priceBar(data) {
+  const p = data.pricing || {};
+  if (!p.source || p.source === 'disabled' || p.tokenUsd === null) {
+    return note(
+      'No USD price could be resolved for this token, so every USD and PNL figure is left blank. FundTrace does not estimate prices it cannot source.'
+    );
+  }
+  return el('div', { class: 'pricebar' }, [
+    el('span', {}, [`${data.meta?.symbol || 'Token'} `, el('strong', { text: usdPrice(p.tokenUsd) })]),
+    p.tokenPriceChange24h !== null && p.tokenPriceChange24h !== undefined
+      ? el('span', {}, [
+          '24h ',
+          el('strong', {
+            class: p.tokenPriceChange24h >= 0 ? 'val-pos' : 'val-neg',
+            text: `${p.tokenPriceChange24h > 0 ? '+' : ''}${Number(p.tokenPriceChange24h).toFixed(2)}%`,
+          }),
+        ])
+      : null,
+    p.nativeUsd
+      ? el('span', {}, [`${p.nativeSymbol || 'ETH'} `, el('strong', { text: usdPrice(p.nativeUsd) })])
+      : null,
+    p.tokenLiquidityUsd
+      ? el('span', {}, ['Liquidity ', el('strong', { text: usdCompact(p.tokenLiquidityUsd) })])
+      : null,
+    p.tokenVolume24h
+      ? el('span', {}, ['24h volume ', el('strong', { text: usdCompact(p.tokenVolume24h) })])
+      : null,
+    el('span', {
+      class: 'pricebar__source',
+      text: `${p.source} - ${p.pricedAssets} assets priced${p.tokenDex ? ` - ${p.tokenDex}` : ''}`,
+    }),
+  ]);
+}
+
+function flowPane(data) {
+  const host = el('div');
+  queueMicrotask(() => renderFlow(host, data));
+
+  const overall = data.pnl?.overall;
+
+  return el('div', { class: 'stack' }, [
+    panel({
+      title: 'Fund flow, start to end',
+      subtitle: `Origin source to direct funder to trader to exit wallet, for the top ${
+        data.flow?.tradersShown || 0
+      } of ${data.flow?.tradersTotal || 0} traders. Link thickness and labels are USD moved.${
+        data.flow?.hiddenExits ? ` ${data.flow.hiddenExits} smaller exit wallets are in the PNL tab.` : ''
+      }`,
+      flush: true,
+      body: el('div', {}, [priceBar(data), host]),
+    }),
+    overall
+      ? panel({
+          title: 'Traders in aggregate',
+          subtitle: `Across the ${overall.wallets} ranked traders (${overall.priced} with a priced entry)`,
+          body: tiles([
+            { label: 'Total invested', value: usdCompact(overall.investedUsd), tone: 'out' },
+            { label: 'Total realized', value: usdCompact(overall.realizedUsd), tone: 'in' },
+            { label: 'Still holding', value: usdCompact(overall.currentValueUsd) },
+            {
+              label: 'Cumulative PNL',
+              value: overall.pnlUsd === null ? '-' : usdCompact(overall.pnlUsd),
+              sub: percent(overall.pnlPct, 1),
+              tone: overall.pnlUsd > 0 ? 'in' : overall.pnlUsd < 0 ? 'out' : undefined,
+            },
+            {
+              label: 'In profit',
+              value: integer(overall.winners),
+              sub: `${overall.losers} at a loss`,
+            },
+          ]),
+        })
+      : null,
+    note(
+      'Leg amounts are historical and exact - what each wallet actually sent and received in the same transaction as the token. Prices are current, so USD on older trades in a volatile quote asset approximates the value at trade time.'
+    ),
+  ]);
+}
+
+function pnlPane(data) {
+  const pnl = data.pnl || {};
+
+  const clusterPnlTable = dataTable({
+    rows: pnl.clusterPnl || [],
+    exportName: `fundtrace-${data.address.slice(0, 10)}-cluster-pnl.csv`,
+    initialSort: { key: 'pnlUsd', dir: 'desc' },
+    searchKeys: ['id', 'source'],
+    rowKey: (row) => row.id,
+    emptyMessage: 'No two trading wallets share a funding source, so there are no clusters to total.',
+    columns: [
+      {
+        key: 'id',
+        label: 'Cluster',
+        render: (row) =>
+          `<span class="badge badge--${row.colorIndex < 3 ? `s${row.colorIndex + 1}` : 'other'}">${row.id}</span>`,
+      },
+      {
+        key: 'level',
+        label: 'Depth',
+        render: (row) => (row.level === 'L1' ? 'Direct funder' : 'Second hop'),
+      },
+      { key: 'source', label: 'Shared source', render: (row) => addressCell(row.source) },
+      { key: 'size', label: 'Wallets', numeric: true },
+      { key: 'investedUsd', label: 'Invested', numeric: true, render: (row) => usdCell(row.investedUsd) },
+      { key: 'realizedUsd', label: 'Realized', numeric: true, render: (row) => usdCell(row.realizedUsd) },
+      {
+        key: 'currentValueUsd',
+        label: 'Holding',
+        numeric: true,
+        render: (row) => usdCell(row.currentValueUsd),
+      },
+      {
+        key: 'pnlUsd',
+        label: 'Cumulative PNL',
+        numeric: true,
+        render: (row) => pnlCell(row.pnlUsd, { pct: row.pnlPct }),
+      },
+      { key: 'winners', label: 'Split', sortable: false, render: (row) => winLossCell(row) },
+    ],
+  });
+
+  const funderTable = dataTable({
+    rows: pnl.funderPnl || [],
+    exportName: `fundtrace-${data.address.slice(0, 10)}-funder-pnl.csv`,
+    initialSort: { key: 'pnlUsd', dir: 'desc' },
+    searchKeys: ['address'],
+    emptyMessage: 'No funding sources were resolved for the ranked traders.',
+    columns: [
+      { key: 'address', label: 'Funding source', render: (row) => addressCell(row.address) },
+      {
+        key: 'wallets',
+        label: 'Wallets funded',
+        numeric: true,
+        sortValue: (row) => row.wallets.length,
+        render: (row) => integer(row.wallets.length),
+      },
+      {
+        key: 'fundedNative',
+        label: 'Funded (ETH)',
+        numeric: true,
+        render: (row) => amount(row.fundedNative, 6),
+      },
+      { key: 'fundedUsd', label: 'Funded (USD)', numeric: true, render: (row) => usdCell(row.fundedUsd) },
+      { key: 'investedUsd', label: 'Invested', numeric: true, render: (row) => usdCell(row.investedUsd) },
+      { key: 'realizedUsd', label: 'Realized', numeric: true, render: (row) => usdCell(row.realizedUsd) },
+      {
+        key: 'pnlUsd',
+        label: 'Cumulative PNL',
+        numeric: true,
+        render: (row) => pnlCell(row.pnlUsd, { pct: row.pnlPct }),
+        help: 'Total PNL of every ranked wallet this address financed.',
+      },
+      { key: 'winners', label: 'Split', sortable: false, render: (row) => winLossCell(row) },
+      {
+        key: 'clusterIds',
+        label: 'Clusters',
+        sortable: false,
+        render: (row) =>
+          row.clusterIds.length
+            ? row.clusterIds.map((id) => `<span class="badge">${id}</span>`).join(' ')
+            : '<span class="muted">-</span>',
+        exportValue: (row) => row.clusterIds.join(' '),
+      },
+    ],
+  });
+
+  const exitTable = dataTable({
+    rows: pnl.exitPnl || [],
+    exportName: `fundtrace-${data.address.slice(0, 10)}-exit-pnl.csv`,
+    initialSort: { key: 'receivedUsd', dir: 'desc' },
+    searchKeys: ['address'],
+    emptyMessage: 'No ranked trader moved value on to another wallet.',
+    columns: [
+      { key: 'address', label: 'Exit wallet', render: (row) => addressCell(row.address) },
+      { key: 'receivedUsd', label: 'Received', numeric: true, render: (row) => usdCell(row.receivedUsd) },
+      { key: 'sourceCount', label: 'From wallets', numeric: true },
+      { key: 'txCount', label: 'Transfers', numeric: true },
+      {
+        key: 'attributedInvestedUsd',
+        label: 'Payers invested',
+        numeric: true,
+        render: (row) => usdCell(row.attributedInvestedUsd),
+      },
+      {
+        key: 'attributedPnlUsd',
+        label: 'Payers cumulative PNL',
+        numeric: true,
+        render: (row) => pnlCell(row.attributedPnlUsd),
+        help: 'The exit wallet did not necessarily trade. This is the combined PNL of the wallets that paid it.',
+      },
+      {
+        key: 'lastBlock',
+        label: 'Last received',
+        numeric: true,
+        render: (row) => blockNumber(row.lastBlock),
+      },
+    ],
+  });
+
+  return el('div', { class: 'stack' }, [
+    priceBar(data),
+    panel({
+      title: 'Cumulative PNL by funding cluster',
+      subtitle: 'Wallets financed from the same source, totalled as one book',
+      flush: true,
+      body: clusterPnlTable,
+    }),
+    panel({
+      title: 'Cumulative PNL by funding source',
+      subtitle: 'Every address that financed a ranked trader, and how the wallets it backed performed',
+      flush: true,
+      body: funderTable,
+    }),
+    panel({
+      title: 'Cumulative PNL by exit wallet',
+      subtitle: 'Where trader funds ended up, and the combined PNL of the wallets that sent them there',
+      flush: true,
+      body: exitTable,
+    }),
+  ]);
+}
+
 function holdersPane(data) {
   const maxShare = Math.max(...data.holders.map((h) => h.share || 0), 1);
 
@@ -239,7 +475,7 @@ function tradersPane(data) {
   const table = dataTable({
     rows: data.traders,
     exportName: `fundtrace-${data.address.slice(0, 10)}-traders.csv`,
-    initialSort: { key: 'nativeSpent', dir: 'desc' },
+    initialSort: { key: 'pnlUsd', dir: 'desc' },
     searchKeys: ['address', 'timeCluster'],
     emptyMessage: 'No trading wallets were identified.',
     onRowClick: (row) => detailHost.replaceChildren(traderDetail(row, data)),
@@ -270,28 +506,39 @@ function tradersPane(data) {
         help: 'Share of everything this wallet received that it has since sent on.',
       },
       {
-        key: 'nativeSpent',
-        label: 'Verified native in',
+        key: 'investedUsd',
+        label: 'Invested',
         numeric: true,
-        render: (row) =>
-          row.nativeSpent
-            ? `<span title="Verified across ${row.nativeVerifiedTxs} of ${row.nativeSampledTxs} sampled entry txs">${exact(row.nativeSpent, 6)}</span>`
-            : '-',
-        help: 'Native value the wallet itself sent on its token-entry transactions. Blank when unprovable.',
+        render: (row) => usdCell(row.investedUsd),
+        help: 'What the wallet paid, valued from the assets it sent in the same transaction as the token.',
       },
       {
-        key: 'investedUsd',
-        label: 'Invested USD',
+        key: 'realizedUsd',
+        label: 'Realized',
         numeric: true,
-        render: () => '<span class="muted">-</span>',
-        help: 'Requires a verified quote-price source; never estimated.',
+        render: (row) => usdCell(row.realizedUsd),
+        help: 'Proceeds received in the same transaction as the token leaving the wallet.',
+      },
+      {
+        key: 'currentValueUsd',
+        label: 'Holding',
+        numeric: true,
+        render: (row) => usdCell(row.currentValueUsd),
+        help: 'Tokens still held, at the current price.',
       },
       {
         key: 'pnlUsd',
-        label: 'PNL USD',
+        label: 'PNL',
         numeric: true,
-        render: () => '<span class="muted">-</span>',
-        help: 'Requires a verified quote-price source; never estimated.',
+        render: (row) => pnlCell(row.pnlUsd, { pct: row.pnlPct }),
+        help: 'Realized plus current holdings, minus invested.',
+      },
+      {
+        key: 'withdrawnUsd',
+        label: 'Moved out',
+        numeric: true,
+        render: (row) => usdCell(row.withdrawnUsd),
+        help: 'Value sent on to other wallets, outside of buying this token.',
       },
       { key: 'txCount', label: 'Txs', numeric: true },
       {
@@ -327,7 +574,7 @@ function tradersPane(data) {
       body: detailHost,
     }),
     note(
-      'USD and PNL columns stay blank on purpose. Robinhood Chain has no verifiable quote-price feed wired into this build, and FundTrace will not print a number it cannot prove. <strong>Verified native in</strong> only counts value the wallet itself sent on its own token-entry transactions.'
+      'USD figures come from the assets each wallet actually moved in the same transaction as the token, priced against live pool quotes. A cell stays blank wherever a leg could not be priced - FundTrace does not estimate what it cannot source.'
     ),
   ]);
 }
@@ -353,12 +600,29 @@ function traderDetail(trader, data) {
         { label: 'Remaining', value: amount(trader.remaining), sub: percent(trader.supplyShare, 3) },
         { label: 'Sold', value: percent(trader.soldShare, 1) },
         {
-          label: 'Verified native in',
-          value: trader.nativeSpent ? exact(trader.nativeSpent, 6) : '-',
-          sub: `${trader.nativeVerifiedTxs}/${trader.nativeSampledTxs} entry txs verified`,
+          label: 'Invested',
+          value: usd(trader.investedUsd),
+          tone: 'out',
+          sub: `${trader.pricedBuyLegs}/${trader.totalBuyLegs} entry legs priced`,
         },
-        { label: 'Invested USD', value: usd(trader.investedUsd), sub: 'No quote source' },
-        { label: 'PNL USD', value: usd(trader.pnlUsd), sub: 'No quote source' },
+        {
+          label: 'Realized',
+          value: usd(trader.realizedUsd),
+          tone: 'in',
+          sub: `${trader.pricedSellLegs}/${trader.totalSellLegs} exit legs priced`,
+        },
+        { label: 'Still holding', value: usd(trader.currentValueUsd) },
+        {
+          label: 'PNL',
+          value: trader.pnlUsd === null ? '-' : usdSigned(trader.pnlUsd),
+          sub: percent(trader.pnlPct, 1),
+          tone: trader.pnlUsd > 0 ? 'in' : trader.pnlUsd < 0 ? 'out' : undefined,
+        },
+        {
+          label: 'Moved out',
+          value: usd(trader.withdrawnUsd),
+          sub: `${(trader.exits || []).length} exit wallet(s)`,
+        },
         {
           label: 'Linked wallets',
           value: integer(peers.size),
