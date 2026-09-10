@@ -5,7 +5,13 @@
 
 import { assetTransfers, pool } from './rpc.js';
 import { resolvePrices } from './prices.js';
-import { classifyLegs, fetchWalletLegs, rollup, valueTrader } from './trades.js';
+import {
+  classifyLegs,
+  fetchWalletLegs,
+  rollup,
+  supportsInternalTransfers,
+  valueTrader,
+} from './trades.js';
 import {
   ZERO,
   gini,
@@ -702,13 +708,16 @@ export async function analyzeToken(rpc, contract) {
     .sort((a, b) => b.inflow + b.outflow - (a.inflow + a.outflow))
     .slice(0, MAX_TRADERS);
 
+  // One probe, not one failure per wallet.
+  const internalSupported = await supportsInternalTransfers(rpc);
+
   // Pull each candidate's funding source and its full transfer legs in one pass.
   const traders = await pool(candidates, 6, async (wallet) => {
     const [funding, legs] = await Promise.all([
       firstFunding(rpc, wallet.address),
       rpc.deadline.expired(14000)
         ? Promise.resolve({ sent: [], received: [] })
-        : fetchWalletLegs(rpc, wallet.address).catch(() => ({ sent: [], received: [] })),
+        : fetchWalletLegs(rpc, wallet.address, { internal: internalSupported }),
     ]);
     const held = Math.max(0, wallet.balance);
     const soldShare = wallet.inflow > 0 ? (wallet.outflow / wallet.inflow) * 100 : null;
@@ -894,6 +903,7 @@ export async function analyzeToken(rpc, contract) {
       chain: pricing.chain,
       nativeSymbol: pricing.nativeSymbol,
       nativeUsd: pricing.nativeUsd,
+      internalTransfers: internalSupported,
       tokenUsd,
       tokenLiquidityUsd: tokenPrice?.liquidityUsd ?? null,
       tokenDex: tokenPrice?.dex ?? null,

@@ -19,24 +19,46 @@ import { isBurn, round } from './util.js';
 // One page each way is plenty for a trading wallet and bounds the scan cost.
 const PAGE_OPTS = { maxPages: 1, cap: 1000 };
 
+async function safeTransfers(rpc, params) {
+  try {
+    const { items } = await assetTransfers(rpc, params, PAGE_OPTS);
+    return items;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Not every chain indexes internal transfers, and the ones that don't reject
+ * the category outright. Probe once per scan rather than failing on every
+ * wallet, since sale proceeds often arrive as an internal transfer from a
+ * router where they are supported.
+ */
+export async function supportsInternalTransfers(rpc) {
+  const result = await rpc.soft('alchemy_getAssetTransfers', [
+    {
+      fromBlock: '0x0',
+      toBlock: 'latest',
+      category: ['internal'],
+      excludeZeroValue: true,
+      maxCount: '0x1',
+    },
+  ]);
+  return result !== null;
+}
+
 /**
  * Pull everything a wallet sent and received, so swap legs can be matched to
- * the token transfers by transaction hash.
+ * the token transfers by transaction hash. The two directions are fetched
+ * independently: losing one must not silently blank out the other.
  */
-export async function fetchWalletLegs(rpc, wallet) {
+export async function fetchWalletLegs(rpc, wallet, { internal = false } = {}) {
+  const inbound = internal ? ['external', 'internal', 'erc20'] : ['external', 'erc20'];
   const [sent, received] = await Promise.all([
-    assetTransfers(
-      rpc,
-      { fromAddress: wallet, category: ['external', 'erc20'], order: 'desc' },
-      PAGE_OPTS
-    ),
-    assetTransfers(
-      rpc,
-      { toAddress: wallet, category: ['external', 'internal', 'erc20'], order: 'desc' },
-      PAGE_OPTS
-    ),
+    safeTransfers(rpc, { fromAddress: wallet, category: ['external', 'erc20'], order: 'desc' }),
+    safeTransfers(rpc, { toAddress: wallet, category: inbound, order: 'desc' }),
   ]);
-  return { sent: sent.items, received: received.items };
+  return { sent: sent || [], received: received || [] };
 }
 
 function legKey(transfer) {
