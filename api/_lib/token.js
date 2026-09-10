@@ -889,6 +889,38 @@ export async function analyzeToken(rpc, contract) {
 
   const bubblemap = buildBubblemap({ holders, traders, clusters, transfers, dev, supply });
 
+  // ---- Separate real exit wallets from market infrastructure ------------
+  //
+  // DexScreener returns a Uniswap v4 pool *id* rather than an address, so the
+  // pool manager is invisible to the price-side filter and would otherwise be
+  // counted as the biggest "exit wallet" on the token - turning swap inflow
+  // into a headline extraction figure. Contracts are not wallets anyone
+  // extracts value to, so ask the chain which destinations have code.
+  const exitAddresses = [
+    ...new Set(traders.flatMap((trader) => (trader.exits || []).map((exit) => exit.address))),
+  ].slice(0, 60);
+
+  const codes = await pool(exitAddresses, 8, async (address) => {
+    if (rpc.deadline.expired(5000)) return [address, null];
+    const code = await rpc.soft('eth_getCode', [address, 'latest']);
+    return [address, code];
+  });
+  const contracts = new Set(
+    codes.filter(([, code]) => typeof code === 'string' && code.length > 2).map(([address]) => address)
+  );
+
+  for (const trader of traders) {
+    const all = trader.exits || [];
+    trader.exits = all.filter((exit) => !contracts.has(exit.address));
+    // Value routed through contracts (swaps, bridges) is movement, not a
+    // withdrawal to somebody's wallet - keep it, but keep it separate.
+    trader.routedUsd =
+      all
+        .filter((exit) => contracts.has(exit.address))
+        .reduce((sum, exit) => sum + (exit.usd || 0), 0) || null;
+    trader.withdrawnUsd = trader.exits.reduce((sum, exit) => sum + (exit.usd || 0), 0) || null;
+  }
+
   const pnl = buildPnlRollups(traders, clusters, pricing.nativeUsd);
   const flow = buildFlowGraph({
     traders,
@@ -934,6 +966,7 @@ export async function analyzeToken(rpc, contract) {
       nativeSymbol: pricing.nativeSymbol,
       nativeUsd: pricing.nativeUsd,
       internalTransfers: internalSupported,
+      contractDestinations: contracts.size,
       tokenUsd,
       tokenLiquidityUsd: tokenPrice?.liquidityUsd ?? null,
       tokenDex: tokenPrice?.dex ?? null,
