@@ -4,3 +4,14 @@ node_modules/
 .env.local
 .DS_Store
 *.log
+
+# scratch scan output
+*.json.tmp
+scan*.json
+s[0-9].json
+addr.txt
+F.json
+w.json
+live.json
+ca.json
+v.json
