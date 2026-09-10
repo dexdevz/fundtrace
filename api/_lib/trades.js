@@ -1,0 +1,209 @@
+/**
+ * Per-trader trade accounting.
+ *
+ * Cost basis is reconstructed from what a wallet actually put on the wire. For
+ * every transaction in which the wallet received the scanned token, whatever
+ * else it *sent* in that same transaction is the purchase leg; for every
+ * transaction in which it sent the token, whatever it *received* is the sale
+ * leg. Anything it sent outside a purchase is a withdrawal to an exit wallet.
+ *
+ * Leg amounts are historical and exact. Prices are current, so USD figures for
+ * a volatile quote asset are an approximation of the value at trade time - the
+ * UI says so rather than pretending otherwise.
+ */
+
+import { assetTransfers } from './rpc.js';
+import { valueLeg } from './prices.js';
+import { isBurn, round } from './util.js';
+
+// One page each way is plenty for a trading wallet and bounds the scan cost.
+const PAGE_OPTS = { maxPages: 1, cap: 1000 };
+
+/**
+ * Pull everything a wallet sent and received, so swap legs can be matched to
+ * the token transfers by transaction hash.
+ */
+export async function fetchWalletLegs(rpc, wallet) {
+  const [sent, received] = await Promise.all([
+    assetTransfers(
+      rpc,
+      { fromAddress: wallet, category: ['external', 'erc20'], order: 'desc' },
+      PAGE_OPTS
+    ),
+    assetTransfers(
+      rpc,
+      { toAddress: wallet, category: ['external', 'internal', 'erc20'], order: 'desc' },
+      PAGE_OPTS
+    ),
+  ]);
+  return { sent: sent.items, received: received.items };
+}
+
+function legKey(transfer) {
+  // Empty contract means the native gas token.
+  return (transfer.rawContract?.address || '').toLowerCase();
+}
+
+function legAmount(transfer) {
+  const n = Number(transfer.value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Split a wallet's transfers into purchase legs, sale legs and withdrawals.
+ * `inHashes` / `outHashes` are the transactions where the wallet received or
+ * sent the scanned token.
+ */
+export function classifyLegs({ sent, received, inHashes, outHashes, token, wallet, pools }) {
+  const buyLegs = new Map();
+  const sellLegs = new Map();
+  const exits = new Map();
+  const assets = new Set();
+
+  for (const transfer of sent) {
+    const contract = legKey(transfer);
+    const amount = legAmount(transfer);
+    if (!amount || contract === token) continue;
+    const hash = transfer.hash;
+
+    if (inHashes.has(hash)) {
+      // Sent alongside receiving the token: this is what the wallet paid.
+      buyLegs.set(contract, (buyLegs.get(contract) || 0) + amount);
+      assets.add(contract);
+      continue;
+    }
+    if (outHashes.has(hash)) continue; // sale plumbing, not a withdrawal
+
+    const to = (transfer.to || '').toLowerCase();
+    if (!to || to === wallet || isBurn(to) || pools.has(to)) continue;
+    const entry = exits.get(to) || { address: to, assets: new Map(), txCount: 0, lastBlock: 0 };
+    entry.assets.set(contract, (entry.assets.get(contract) || 0) + amount);
+    entry.txCount++;
+    entry.lastBlock = Math.max(entry.lastBlock, Number(BigInt(transfer.blockNum || '0x0')) || 0);
+    exits.set(to, entry);
+    assets.add(contract);
+  }
+
+  for (const transfer of received) {
+    const contract = legKey(transfer);
+    const amount = legAmount(transfer);
+    if (!amount || contract === token) continue;
+    if (!outHashes.has(transfer.hash)) continue;
+    // Received alongside sending the token: these are the sale proceeds.
+    sellLegs.set(contract, (sellLegs.get(contract) || 0) + amount);
+    assets.add(contract);
+  }
+
+  return { buyLegs, sellLegs, exits, assets };
+}
+
+function sumLegs(legs, prices, nativeUsd) {
+  let usd = 0;
+  let priced = 0;
+  let total = 0;
+  for (const [contract, amount] of legs) {
+    total++;
+    const value = valueLeg({ contract, amount, prices, nativeUsd });
+    if (value !== null) {
+      usd += value;
+      priced++;
+    }
+  }
+  return { usd: total ? usd : 0, priced, total };
+}
+
+/**
+ * Turn classified legs into USD figures.
+ *
+ * `pnl = realized + current value of what is still held - invested`. When no
+ * leg could be priced the whole result is null rather than a misleading zero.
+ */
+export function valueTrader({ legs, remaining, tokenUsd, prices, nativeUsd }) {
+  const buy = sumLegs(legs.buyLegs, prices, nativeUsd);
+  const sell = sumLegs(legs.sellLegs, prices, nativeUsd);
+
+  const investedUsd = buy.priced ? round(buy.usd, 2) : null;
+  const realizedUsd = sell.priced ? round(sell.usd, 2) : null;
+  const currentValueUsd = tokenUsd === null ? null : round(Math.max(0, remaining) * tokenUsd, 2);
+
+  let pnlUsd = null;
+  let pnlPct = null;
+  if (investedUsd !== null && (realizedUsd !== null || currentValueUsd !== null)) {
+    pnlUsd = round((realizedUsd || 0) + (currentValueUsd || 0) - investedUsd, 2);
+    if (investedUsd > 0) pnlPct = round((pnlUsd / investedUsd) * 100, 2);
+  }
+
+  const exits = [...legs.exits.values()]
+    .map((entry) => {
+      let usd = 0;
+      let priced = 0;
+      for (const [contract, amount] of entry.assets) {
+        const value = valueLeg({ contract, amount, prices, nativeUsd });
+        if (value !== null) {
+          usd += value;
+          priced++;
+        }
+      }
+      return {
+        address: entry.address,
+        usd: priced ? round(usd, 2) : null,
+        txCount: entry.txCount,
+        lastBlock: entry.lastBlock,
+      };
+    })
+    .filter((entry) => entry.usd === null || entry.usd > 0)
+    .sort((a, b) => (b.usd || 0) - (a.usd || 0))
+    .slice(0, 8);
+
+  return {
+    investedUsd,
+    realizedUsd,
+    currentValueUsd,
+    pnlUsd,
+    pnlPct,
+    pricedBuyLegs: buy.priced,
+    totalBuyLegs: buy.total,
+    pricedSellLegs: sell.priced,
+    totalSellLegs: sell.total,
+    exits,
+    withdrawnUsd: exits.reduce((sum, e) => sum + (e.usd || 0), 0) || null,
+  };
+}
+
+/** Sum USD figures across a set of traders, skipping unpriced ones. */
+export function rollup(traders) {
+  const totals = {
+    wallets: traders.length,
+    investedUsd: 0,
+    realizedUsd: 0,
+    currentValueUsd: 0,
+    pnlUsd: 0,
+    priced: 0,
+    winners: 0,
+    losers: 0,
+  };
+
+  for (const trader of traders) {
+    if (trader.pnlUsd === null || trader.pnlUsd === undefined) continue;
+    totals.priced++;
+    totals.investedUsd += trader.investedUsd || 0;
+    totals.realizedUsd += trader.realizedUsd || 0;
+    totals.currentValueUsd += trader.currentValueUsd || 0;
+    totals.pnlUsd += trader.pnlUsd;
+    if (trader.pnlUsd > 0) totals.winners++;
+    else if (trader.pnlUsd < 0) totals.losers++;
+  }
+
+  if (!totals.priced) {
+    return { ...totals, investedUsd: null, realizedUsd: null, currentValueUsd: null, pnlUsd: null, pnlPct: null };
+  }
+
+  return {
+    ...totals,
+    investedUsd: round(totals.investedUsd, 2),
+    realizedUsd: round(totals.realizedUsd, 2),
+    currentValueUsd: round(totals.currentValueUsd, 2),
+    pnlUsd: round(totals.pnlUsd, 2),
+    pnlPct: totals.investedUsd > 0 ? round((totals.pnlUsd / totals.investedUsd) * 100, 2) : null,
+  };
+}
