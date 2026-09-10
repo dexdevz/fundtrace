@@ -264,7 +264,7 @@ function flowPane(data) {
         })
       : null,
     note(
-      'Leg amounts are historical and exact - what each wallet actually sent and received in the same transaction as the token. Prices are current, so USD on older trades in a volatile quote asset approximates the value at trade time.'
+      'Leg amounts are historical and exact - what each wallet actually sent and received in the same transaction as the token. Prices are current, so USD on older trades in a volatile quote asset approximates the value at trade time. <strong>Exit</strong> counts everything a trader moved on after it entered this token, which is not necessarily proceeds from this token alone.'
     ),
   ]);
 }
@@ -406,7 +406,8 @@ function pnlPane(data) {
     }),
     panel({
       title: 'Cumulative PNL by exit wallet',
-      subtitle: 'Where trader funds ended up, and the combined PNL of the wallets that sent them there',
+      subtitle:
+        'Value each trader moved on after entering this token, and the combined PNL of the wallets that sent it',
       flush: true,
       body: exitTable,
     }),

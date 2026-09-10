@@ -25,7 +25,7 @@ two Vercel serverless functions that read indexed chain data through Alchemy.
 | --- | --- |
 | Overview | Minted/circulating/burned supply, holder count, top-10 and top-50 share, Gini, HHI, sniper count, activity histogram |
 | Bubblemap | Force-directed map — bubble area is supply share, colour is funding cluster, edges are weighted token transfers. Drag, pinch-zoom, click to isolate a wallet, with a docked inspector |
-| Fund Flow | Start-to-end tracer: origin source → direct funder → trader → exit wallet in ordered lanes, with USD on every link and PNL on every node. Click any wallet to isolate its whole chain |
+| Fund Flow | Start-to-end tracer: origin source → direct funder → trader → exit wallet in ordered lanes, with USD on every link and PNL on every node. Click any wallet to isolate its whole chain, pan and pinch-zoom |
 | PNL | Cumulative PNL by funding cluster, by funding source, and by exit wallet — invested, realized, still holding, net, and the winner/loser split |
 | Holders | Balance, supply share, received/sent, buys/sells, counterparties, first seen, blocks after mint, behaviour tags |
 | Top Traders | Ranked by capital deployed; invested, realized, still holding, PNL, value moved out, links, tokens in/out, sold %, entry block, plus a per-trader funding trace |
@@ -55,7 +55,10 @@ Cost basis is reconstructed from what each wallet actually put on the wire:
   else it **sent** in that same transaction is the purchase leg.
 - For every transaction where it **sent** the token, whatever it **received** is
   the sale leg.
-- Anything it sent outside a purchase is a withdrawal to an **exit wallet**.
+- Anything it sent outside a purchase, from the block it first touched the
+  token onward, is a withdrawal to an **exit wallet**. That window scoping
+  matters: without it a wallet's entire unrelated history lands in the answer.
+  It still is not exclusively *this* token's proceeds, and the UI says so.
 
 Then:
 
@@ -193,3 +196,7 @@ cluster id as a direct label, so identity never depends on colour alone.
 - A wallet that acquired tokens without a priced counter-leg (an airdrop, an
   OTC transfer, a bridge) has no cost basis, so its PNL is blank rather than
   counted as pure profit.
+- **Robinhood Chain does not index internal transfers.** Sale proceeds paid out
+  by a swap router are therefore invisible, so a wallet that has sold shows a
+  blank PNL rather than a fabricated loss. Wallets still holding are unaffected.
+  The Fund Flow and PNL tabs carry a standing note when this applies.
