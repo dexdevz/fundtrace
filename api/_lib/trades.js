@@ -140,7 +140,7 @@ function sumLegs(legs, prices, nativeUsd) {
  * `pnl = realized + current value of what is still held - invested`. When no
  * leg could be priced the whole result is null rather than a misleading zero.
  */
-export function valueTrader({ legs, remaining, tokenUsd, prices, nativeUsd }) {
+export function valueTrader({ legs, remaining, tokensOut = 0, tokenUsd, prices, nativeUsd }) {
   const buy = sumLegs(legs.buyLegs, prices, nativeUsd);
   const sell = sumLegs(legs.sellLegs, prices, nativeUsd);
 
@@ -148,11 +148,23 @@ export function valueTrader({ legs, remaining, tokenUsd, prices, nativeUsd }) {
   const realizedUsd = sell.priced ? round(sell.usd, 2) : null;
   const currentValueUsd = tokenUsd === null ? null : round(Math.max(0, remaining) * tokenUsd, 2);
 
+  // If the wallet sent tokens out but no sale leg could be priced, its proceeds
+  // are unknown - and treating unknown as zero would report a wallet that sold
+  // at a profit as a total loss. Report nothing instead, and say why.
+  const soldWithoutProceeds = tokensOut > 0 && sell.priced === 0;
+
   let pnlUsd = null;
   let pnlPct = null;
-  if (investedUsd !== null && (realizedUsd !== null || currentValueUsd !== null)) {
+  let pnlBasis = 'unpriced-entry';
+
+  if (investedUsd === null) {
+    pnlBasis = 'unpriced-entry';
+  } else if (soldWithoutProceeds) {
+    pnlBasis = 'proceeds-unknown';
+  } else if (realizedUsd !== null || currentValueUsd !== null) {
     pnlUsd = round((realizedUsd || 0) + (currentValueUsd || 0) - investedUsd, 2);
     if (investedUsd > 0) pnlPct = round((pnlUsd / investedUsd) * 100, 2);
+    pnlBasis = 'complete';
   }
 
   const exits = [...legs.exits.values()]
@@ -183,6 +195,7 @@ export function valueTrader({ legs, remaining, tokenUsd, prices, nativeUsd }) {
     currentValueUsd,
     pnlUsd,
     pnlPct,
+    pnlBasis,
     pricedBuyLegs: buy.priced,
     totalBuyLegs: buy.total,
     pricedSellLegs: sell.priced,
@@ -195,12 +208,13 @@ export function valueTrader({ legs, remaining, tokenUsd, prices, nativeUsd }) {
 /** Sum USD figures across a set of traders, skipping unpriced ones. */
 export function rollup(traders) {
   const totals = {
-    wallets: traders.length,
+    walletCount: traders.length,
     investedUsd: 0,
     realizedUsd: 0,
     currentValueUsd: 0,
     pnlUsd: 0,
     priced: 0,
+    realizedPriced: 0,
     winners: 0,
     losers: 0,
   };
@@ -209,7 +223,10 @@ export function rollup(traders) {
     if (trader.pnlUsd === null || trader.pnlUsd === undefined) continue;
     totals.priced++;
     totals.investedUsd += trader.investedUsd || 0;
-    totals.realizedUsd += trader.realizedUsd || 0;
+    if (trader.realizedUsd !== null && trader.realizedUsd !== undefined) {
+      totals.realizedUsd += trader.realizedUsd;
+      totals.realizedPriced++;
+    }
     totals.currentValueUsd += trader.currentValueUsd || 0;
     totals.pnlUsd += trader.pnlUsd;
     if (trader.pnlUsd > 0) totals.winners++;
@@ -223,7 +240,8 @@ export function rollup(traders) {
   return {
     ...totals,
     investedUsd: round(totals.investedUsd, 2),
-    realizedUsd: round(totals.realizedUsd, 2),
+    // No priced sale anywhere means proceeds are unknown, not zero.
+    realizedUsd: totals.realizedPriced ? round(totals.realizedUsd, 2) : null,
     currentValueUsd: round(totals.currentValueUsd, 2),
     pnlUsd: round(totals.pnlUsd, 2),
     pnlPct: totals.investedUsd > 0 ? round((totals.pnlUsd / totals.investedUsd) * 100, 2) : null,

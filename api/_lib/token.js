@@ -818,6 +818,7 @@ export async function analyzeToken(rpc, contract) {
       valueTrader({
         legs,
         remaining: trader.remaining,
+        tokensOut: trader.tokensOut,
         tokenUsd,
         prices: pricing.prices,
         nativeUsd: pricing.nativeUsd,

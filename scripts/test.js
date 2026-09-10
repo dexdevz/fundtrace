@@ -138,6 +138,43 @@ test('valueTrader values native legs with the native price', () => {
   assert.equal(result.pnlUsd, -3000);
 });
 
+test('a wallet that sold with no visible proceeds reports no pnl, not a total loss', () => {
+  const result = valueTrader({
+    legs: { buyLegs: new Map([[WETH, 1]]), sellLegs: new Map(), exits: new Map() },
+    remaining: 0,
+    tokensOut: 5000, // it sold, but the proceeds leg was never indexed
+    tokenUsd: 2,
+    prices,
+    nativeUsd: 2000,
+  });
+
+  assert.equal(result.investedUsd, 2000);
+  assert.equal(result.pnlUsd, null, 'unknown proceeds must not read as -100%');
+  assert.equal(result.pnlBasis, 'proceeds-unknown');
+});
+
+test('a holder that never sold still gets a complete pnl', () => {
+  const result = valueTrader({
+    legs: { buyLegs: new Map([[WETH, 1]]), sellLegs: new Map(), exits: new Map() },
+    remaining: 2000,
+    tokensOut: 0,
+    tokenUsd: 2,
+    prices,
+    nativeUsd: 2000,
+  });
+
+  assert.equal(result.pnlBasis, 'complete');
+  assert.equal(result.pnlUsd, 2000);
+});
+
+test('rollup reports unknown proceeds as null, not zero', () => {
+  const totals = rollup([
+    { investedUsd: 100, realizedUsd: null, currentValueUsd: 250, pnlUsd: 150 },
+  ]);
+  assert.equal(totals.realizedUsd, null, 'no priced sale anywhere means unknown');
+  assert.equal(totals.investedUsd, 100);
+});
+
 test('rollup sums only priced traders and counts winners and losers', () => {
   const totals = rollup([
     { investedUsd: 100, realizedUsd: 150, currentValueUsd: 0, pnlUsd: 50 },
@@ -145,7 +182,7 @@ test('rollup sums only priced traders and counts winners and losers', () => {
     { investedUsd: null, realizedUsd: null, currentValueUsd: null, pnlUsd: null },
   ]);
 
-  assert.equal(totals.wallets, 3);
+  assert.equal(totals.walletCount, 3);
   assert.equal(totals.priced, 2);
   assert.equal(totals.investedUsd, 300);
   assert.equal(totals.pnlUsd, -30);

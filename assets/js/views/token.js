@@ -212,6 +212,17 @@ function priceBar(data) {
   ]);
 }
 
+/**
+ * Chains that do not index internal transfers hide router-paid sale proceeds.
+ * That materially changes how the PNL columns should be read, so say it.
+ */
+function proceedsNote(data) {
+  if (data.pricing?.internalTransfers !== false) return null;
+  return note(
+    '<strong>Sale proceeds are not fully visible on this chain.</strong> Robinhood Chain does not index internal transfers, so value paid out by a swap router is invisible to FundTrace. Wallets that have sold show a blank PNL rather than a fabricated loss; wallets still holding are unaffected.'
+  );
+}
+
 function flowPane(data) {
   const host = el('div');
   queueMicrotask(() => renderFlow(host, data));
@@ -219,6 +230,7 @@ function flowPane(data) {
   const overall = data.pnl?.overall;
 
   return el('div', { class: 'stack' }, [
+    proceedsNote(data),
     panel({
       title: 'Fund flow, start to end',
       subtitle: `Origin source to direct funder to trader to exit wallet, for the top ${
@@ -232,7 +244,7 @@ function flowPane(data) {
     overall
       ? panel({
           title: 'Traders in aggregate',
-          subtitle: `Across the ${overall.wallets} ranked traders (${overall.priced} with a priced entry)`,
+          subtitle: `Across the ${overall.walletCount} ranked traders (${overall.priced} with a priced entry)`,
           body: tiles([
             { label: 'Total invested', value: usdCompact(overall.investedUsd), tone: 'out' },
             { label: 'Total realized', value: usdCompact(overall.realizedUsd), tone: 'in' },
@@ -379,6 +391,7 @@ function pnlPane(data) {
 
   return el('div', { class: 'stack' }, [
     priceBar(data),
+    proceedsNote(data),
     panel({
       title: 'Cumulative PNL by funding cluster',
       subtitle: 'Wallets financed from the same source, totalled as one book',
@@ -530,7 +543,7 @@ function tradersPane(data) {
         key: 'pnlUsd',
         label: 'PNL',
         numeric: true,
-        render: (row) => pnlCell(row.pnlUsd, { pct: row.pnlPct }),
+        render: (row) => pnlCell(row.pnlUsd, { pct: row.pnlPct, basis: row.pnlBasis }),
         help: 'Realized plus current holdings, minus invested.',
       },
       {

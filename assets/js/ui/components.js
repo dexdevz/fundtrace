@@ -163,9 +163,18 @@ export function signed(value, { suffix = '' } = {}) {
 }
 
 /** Signed USD with gain/loss colour. Blank stays blank - never a coloured zero. */
-export function pnlCell(value, { pct = null } = {}) {
+const PNL_BLANK_REASON = {
+  'proceeds-unknown': 'This wallet sold, but the sale proceeds are not indexed on this chain, so its PNL cannot be computed.',
+  'unpriced-entry': 'No priced purchase leg, so there is no cost basis to measure against.',
+};
+
+export function pnlCell(value, { pct = null, basis = null } = {}) {
   if (value === null || value === undefined) {
-    return el('span', { class: 'muted', text: '-' });
+    return el('span', {
+      class: 'muted',
+      text: '-',
+      title: PNL_BLANK_REASON[basis] || 'Not enough priced data to compute PNL.',
+    });
   }
   const n = Number(value);
   const tone = n > 0 ? 'val-pos' : n < 0 ? 'val-neg' : 'muted';

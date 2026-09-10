@@ -257,6 +257,7 @@ function tradeUsd(random, holder) {
     currentValueUsd,
     pnlUsd,
     pnlPct: Number(((pnlUsd / investedUsd) * 100).toFixed(2)),
+    pnlBasis: 'complete',
     pricedBuyLegs: 1 + Math.floor(random() * 2),
     totalBuyLegs: 2,
     pricedSellLegs: Math.floor(random() * 2),
@@ -271,14 +272,15 @@ function tradeUsd(random, holder) {
 function mockRollup(traders) {
   const priced = traders.filter((t) => t.pnlUsd !== null);
   if (!priced.length) {
-    return { wallets: traders.length, priced: 0, investedUsd: null, realizedUsd: null, currentValueUsd: null, pnlUsd: null, pnlPct: null, winners: 0, losers: 0 };
+    return { walletCount: traders.length, priced: 0, realizedPriced: 0, investedUsd: null, realizedUsd: null, currentValueUsd: null, pnlUsd: null, pnlPct: null, winners: 0, losers: 0 };
   }
   const sum = (key) => Number(priced.reduce((a, t) => a + (t[key] || 0), 0).toFixed(2));
   const investedUsd = sum('investedUsd');
   const pnlUsd = sum('pnlUsd');
   return {
-    wallets: traders.length,
+    walletCount: traders.length,
     priced: priced.length,
+    realizedPriced: priced.length,
     investedUsd,
     realizedUsd: sum('realizedUsd'),
     currentValueUsd: sum('currentValueUsd'),
@@ -610,6 +612,7 @@ function mockToken(target) {
       chain: 'robinhood',
       nativeSymbol: 'ETH',
       nativeUsd: 2460.55,
+      internalTransfers: false,
       tokenUsd: 0.0000042,
       tokenLiquidityUsd: 112068,
       tokenDex: 'uniswap',
