@@ -74,6 +74,28 @@ test('classifyLegs records unrelated outflows as exit wallets, and never pools',
   assert.equal(legs.exits.get(EXIT).assets.get(''), 1.5);
 });
 
+test('classifyLegs ignores outflows from before the wallet touched the token', () => {
+  const legs = classifyLegs({
+    sent: [
+      transfer({ hash: '0xold', contract: '', value: 100, to: EXIT, block: 50 }),
+      transfer({ hash: '0xnew', contract: '', value: 2, to: EXIT, block: 500 }),
+    ],
+    received: [],
+    inHashes: new Set(),
+    outHashes: new Set(),
+    token: TOKEN,
+    wallet: WALLET,
+    pools: new Set(),
+    sinceBlock: 100,
+  });
+
+  assert.equal(
+    legs.exits.get(EXIT).assets.get(''),
+    2,
+    'unrelated history before the wallet held this token is not an exit'
+  );
+});
+
 test('classifyLegs ignores the scanned token itself on both sides', () => {
   const legs = classifyLegs({
     sent: [transfer({ hash: '0xsell', contract: TOKEN, value: 1000, to: POOL })],

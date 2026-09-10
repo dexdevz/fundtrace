@@ -792,6 +792,7 @@ export async function analyzeToken(rpc, contract) {
       token,
       wallet: trader.address,
       pools: new Set(),
+      sinceBlock: trader.firstBlock || 0,
     });
     classified.set(trader.address, legs);
     for (const asset of legs.assets) if (asset) assetsToPrice.add(asset);
@@ -812,6 +813,7 @@ export async function analyzeToken(rpc, contract) {
       token,
       wallet: trader.address,
       pools: pricing.pools,
+      sinceBlock: trader.firstBlock || 0,
     });
     Object.assign(
       trader,

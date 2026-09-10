@@ -76,7 +76,16 @@ function legAmount(transfer) {
  * `inHashes` / `outHashes` are the transactions where the wallet received or
  * sent the scanned token.
  */
-export function classifyLegs({ sent, received, inHashes, outHashes, token, wallet, pools }) {
+export function classifyLegs({
+  sent,
+  received,
+  inHashes,
+  outHashes,
+  token,
+  wallet,
+  pools,
+  sinceBlock = 0,
+}) {
   const buyLegs = new Map();
   const sellLegs = new Map();
   const exits = new Map();
@@ -96,12 +105,18 @@ export function classifyLegs({ sent, received, inHashes, outHashes, token, walle
     }
     if (outHashes.has(hash)) continue; // sale plumbing, not a withdrawal
 
+    // Only movement from the point this wallet first touched the token counts
+    // as an exit. Without this, a wallet's entire unrelated history lands in
+    // the "where did the money go" answer.
+    const block = Number(BigInt(transfer.blockNum || '0x0')) || 0;
+    if (sinceBlock && block < sinceBlock) continue;
+
     const to = (transfer.to || '').toLowerCase();
     if (!to || to === wallet || isBurn(to) || pools.has(to)) continue;
     const entry = exits.get(to) || { address: to, assets: new Map(), txCount: 0, lastBlock: 0 };
     entry.assets.set(contract, (entry.assets.get(contract) || 0) + amount);
     entry.txCount++;
-    entry.lastBlock = Math.max(entry.lastBlock, Number(BigInt(transfer.blockNum || '0x0')) || 0);
+    entry.lastBlock = Math.max(entry.lastBlock, block);
     exits.set(to, entry);
     assets.add(contract);
   }
