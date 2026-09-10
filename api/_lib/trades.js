@@ -220,10 +220,22 @@ export function valueTrader({ legs, remaining, tokensOut = 0, tokenUsd, prices, 
   };
 }
 
-/** Sum USD figures across a set of traders, skipping unpriced ones. */
+/**
+ * Sum a group of traders.
+ *
+ * Token amounts and withdrawals come straight from the ledger, so they are
+ * always reported. USD valuation of the position is separate and can be null,
+ * because a chain that hides sale proceeds cannot support a PNL figure - and
+ * "how many tokens did this group move" is still worth knowing when it can't.
+ */
 export function rollup(traders) {
   const totals = {
     walletCount: traders.length,
+    tokensIn: 0,
+    tokensOut: 0,
+    remaining: 0,
+    withdrawnUsd: 0,
+    withdrawnPriced: 0,
     investedUsd: 0,
     realizedUsd: 0,
     currentValueUsd: 0,
@@ -235,6 +247,15 @@ export function rollup(traders) {
   };
 
   for (const trader of traders) {
+    // Ledger facts, always known.
+    totals.tokensIn += trader.tokensIn || 0;
+    totals.tokensOut += trader.tokensOut || 0;
+    totals.remaining += trader.remaining || 0;
+    if (trader.withdrawnUsd !== null && trader.withdrawnUsd !== undefined) {
+      totals.withdrawnUsd += trader.withdrawnUsd;
+      totals.withdrawnPriced++;
+    }
+
     if (trader.pnlUsd === null || trader.pnlUsd === undefined) continue;
     totals.priced++;
     totals.investedUsd += trader.investedUsd || 0;
@@ -248,12 +269,28 @@ export function rollup(traders) {
     else if (trader.pnlUsd < 0) totals.losers++;
   }
 
+  const ledger = {
+    tokensIn: round(totals.tokensIn, 6),
+    tokensOut: round(totals.tokensOut, 6),
+    remaining: round(totals.remaining, 6),
+    withdrawnUsd: totals.withdrawnPriced ? round(totals.withdrawnUsd, 2) : null,
+  };
+
   if (!totals.priced) {
-    return { ...totals, investedUsd: null, realizedUsd: null, currentValueUsd: null, pnlUsd: null, pnlPct: null };
+    return {
+      ...totals,
+      ...ledger,
+      investedUsd: null,
+      realizedUsd: null,
+      currentValueUsd: null,
+      pnlUsd: null,
+      pnlPct: null,
+    };
   }
 
   return {
     ...totals,
+    ...ledger,
     investedUsd: round(totals.investedUsd, 2),
     // No priced sale anywhere means proceeds are unknown, not zero.
     realizedUsd: totals.realizedPriced ? round(totals.realizedUsd, 2) : null,

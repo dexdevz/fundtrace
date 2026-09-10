@@ -272,15 +272,20 @@ function tradeUsd(random, holder) {
 function mockRollup(traders) {
   const priced = traders.filter((t) => t.pnlUsd !== null);
   if (!priced.length) {
-    return { walletCount: traders.length, priced: 0, realizedPriced: 0, investedUsd: null, realizedUsd: null, currentValueUsd: null, pnlUsd: null, pnlPct: null, winners: 0, losers: 0 };
+    return { walletCount: traders.length, priced: 0, realizedPriced: 0, tokensIn: 0, tokensOut: 0, remaining: 0, withdrawnUsd: null, investedUsd: null, realizedUsd: null, currentValueUsd: null, pnlUsd: null, pnlPct: null, winners: 0, losers: 0 };
   }
   const sum = (key) => Number(priced.reduce((a, t) => a + (t[key] || 0), 0).toFixed(2));
+  const sumAll = (key) => Number(traders.reduce((a, t) => a + (t[key] || 0), 0).toFixed(6));
   const investedUsd = sum('investedUsd');
   const pnlUsd = sum('pnlUsd');
   return {
     walletCount: traders.length,
     priced: priced.length,
     realizedPriced: priced.length,
+    tokensIn: sumAll('tokensIn'),
+    tokensOut: sumAll('tokensOut'),
+    remaining: sumAll('remaining'),
+    withdrawnUsd: sum('withdrawnUsd'),
     investedUsd,
     realizedUsd: sum('realizedUsd'),
     currentValueUsd: sum('currentValueUsd'),
@@ -370,7 +375,9 @@ function mockFlow(traders, clusters) {
       pnlUsd: t.pnlUsd,
       pnlPct: t.pnlPct,
       tokensIn: t.tokensIn,
+      tokensOut: t.tokensOut,
       remaining: t.remaining,
+      withdrawnUsd: t.withdrawnUsd,
       sniper: t.sniper,
       timeCluster: t.timeCluster,
       symbol: 'MOCK',
@@ -480,7 +487,7 @@ function mockToken(target) {
     })
     .filter((cluster) => cluster.size > 1)
     .sort((a, b) => b.size - a.size)
-    .map((cluster, index) => ({ ...cluster, id: `L1-${index + 1}`, colorIndex: index }));
+    .map((cluster, index) => ({ ...cluster, id: `C${index + 1}`, alsoSources: [], colorIndex: index }));
 
   for (const trader of traders) {
     trader.clusters = clusters

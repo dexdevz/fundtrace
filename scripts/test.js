@@ -212,11 +212,24 @@ test('rollup sums only priced traders and counts winners and losers', () => {
   assert.equal(totals.losers, 1);
 });
 
-test('rollup nulls every total when no trader could be priced', () => {
+test('rollup nulls every USD total when no trader could be priced', () => {
   const totals = rollup([{ pnlUsd: null }, { pnlUsd: undefined }]);
   assert.equal(totals.pnlUsd, null);
   assert.equal(totals.investedUsd, null);
   assert.equal(totals.pnlPct, null);
+});
+
+test('rollup still reports token movement when no pnl can be computed', () => {
+  const totals = rollup([
+    { pnlUsd: null, tokensIn: 500, tokensOut: 400, remaining: 100, withdrawnUsd: 1200 },
+    { pnlUsd: null, tokensIn: 300, tokensOut: 300, remaining: 0, withdrawnUsd: 800 },
+  ]);
+
+  assert.equal(totals.pnlUsd, null, 'no priced position means no pnl');
+  assert.equal(totals.tokensIn, 800, 'token movement is a ledger fact and always known');
+  assert.equal(totals.tokensOut, 700);
+  assert.equal(totals.remaining, 100);
+  assert.equal(totals.withdrawnUsd, 2000, 'value moved out is provable independent of pnl');
 });
 
 test('concentration metrics behave at the edges', () => {

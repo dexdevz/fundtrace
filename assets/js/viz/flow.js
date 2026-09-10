@@ -23,7 +23,7 @@ const LANE_COLOR = {
 
 const PAD = { top: 78, right: 40, bottom: 34, left: 52 };
 const ROW = 54;
-const NODE_W = 132;
+const NODE_W = 156;
 const NODE_H = 40;
 
 export function renderFlow(container, data, { onSelect } = {}) {
@@ -55,7 +55,7 @@ export function renderFlow(container, data, { onSelect } = {}) {
 
   const rows = Math.max(...byLane.map((l) => l.length), 1);
   const height = PAD.top + PAD.bottom + Math.max(rows, 4) * ROW;
-  const laneGap = 250;
+  const laneGap = 272;
   const width = PAD.left + PAD.right + (lanes.length - 1) * laneGap + NODE_W;
 
   const position = new Map();
@@ -408,25 +408,32 @@ export function renderFlow(container, data, { onSelect } = {}) {
 // ---- Labels and tooltips -----------------------------------------------
 
 function nodeSubtitle(node) {
+  // Token amounts come from the ledger and are always known, so lead with them
+  // where USD may be missing.
   if (node.kind === 'trader') {
-    return node.investedUsd === null ? 'no priced entry' : `in ${usdCompact(node.investedUsd)}`;
+    return `${amount(node.tokensIn)} in / ${amount(node.tokensOut)} out`;
   }
   if (node.kind === 'exit') return `${node.sourceCount || 0} source${node.sourceCount === 1 ? '' : 's'}`;
-  return `${node.fundedCount || 0} wallet${node.fundedCount === 1 ? '' : 's'}`;
+  return `${node.fundedCount || 0} wallet${node.fundedCount === 1 ? '' : 's'} - ${amount(node.tokensOut)} sold`;
 }
 
 function nodeValue(node) {
   const pnl = node.kind === 'trader' ? node.pnlUsd : node.attributedPnlUsd;
-  if (pnl === null || pnl === undefined) {
-    if (node.kind === 'exit' && node.receivedUsd !== null && node.receivedUsd !== undefined) {
-      return { text: usdCompact(node.receivedUsd), tone: 'neutral' };
-    }
-    return null;
+  if (pnl !== null && pnl !== undefined) {
+    return {
+      text: `${pnl >= 0 ? '+' : '-'}${usdCompact(Math.abs(pnl))}`,
+      tone: pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : 'neutral',
+    };
   }
-  return {
-    text: `${pnl >= 0 ? '+' : '-'}${usdCompact(Math.abs(pnl))}`,
-    tone: pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : 'neutral',
-  };
+  // No PNL on this chain does not mean nothing is known - fall back to what was
+  // provably moved out.
+  if (node.kind === 'exit' && node.receivedUsd !== null && node.receivedUsd !== undefined) {
+    return { text: usdCompact(node.receivedUsd), tone: 'neutral' };
+  }
+  if (node.withdrawnUsd !== null && node.withdrawnUsd !== undefined) {
+    return { text: `out ${usdCompact(node.withdrawnUsd)}`, tone: 'neutral' };
+  }
+  return null;
 }
 
 function row(label, value) {
@@ -443,7 +450,9 @@ function nodeTip(node) {
       row('PNL', node.pnlUsd === null ? '-' : usdCompact(node.pnlUsd)),
       row('PNL %', percent(node.pnlPct, 1)),
       row(`${node.symbol || 'Token'} bought`, amount(node.tokensIn)),
-      row('Still held', amount(node.remaining))
+      row(`${node.symbol || 'Token'} sold`, amount(node.tokensOut)),
+      row('Still held', amount(node.remaining)),
+      row('Value moved out', node.withdrawnUsd === null || node.withdrawnUsd === undefined ? '-' : usdCompact(node.withdrawnUsd))
     );
     if (node.cluster) rows.push(row('Cluster', node.cluster));
     if (node.timeCluster) rows.push(row('Timing group', node.timeCluster));
@@ -458,6 +467,14 @@ function nodeTip(node) {
     rows.push(
       row('Funded out', node.fundedUsd === null ? '-' : usdCompact(node.fundedUsd)),
       row('Wallets funded', node.fundedCount || 0),
+      row('Tokens bought', amount(node.tokensIn)),
+      row('Tokens sold', amount(node.tokensOut)),
+      row(
+        'Value extracted',
+        node.withdrawnUsd === null || node.withdrawnUsd === undefined
+          ? '-'
+          : usdCompact(node.withdrawnUsd)
+      ),
       row('PNL of funded', node.attributedPnlUsd === null ? '-' : usdCompact(node.attributedPnlUsd))
     );
   }

@@ -133,21 +133,40 @@ function buildClusters(traders) {
     push('L2', trader.depth2?.from, trader.address);
   }
 
-  const clusters = [...groups.values()]
+  // The same wallet set often surfaces at both depths - one funder, and that
+  // funder's own funder. Reporting both would double-count the group, so merge
+  // identical membership and keep the shallower (more direct) source as primary.
+  const candidates = [...groups.values()]
     .filter((group) => group.wallets.size > 1)
     .map((group) => ({ ...group, wallets: [...group.wallets] }))
-    .sort((a, b) => b.wallets.length - a.wallets.length)
-    .map((group, index) => ({
-      id: `${group.level}-${index + 1}`,
-      level: group.level,
-      source: group.source,
-      wallets: group.wallets,
-      size: group.wallets.length,
-      // Rank, not a hash: the bubblemap paints the three largest clusters with
-      // the three validated slots, so the badge colour must follow the same
-      // ordering or the legend and the map disagree.
-      colorIndex: index,
-    }));
+    .sort(
+      (a, b) =>
+        b.wallets.length - a.wallets.length || (a.level === 'L1' ? -1 : 1) - (b.level === 'L1' ? -1 : 1)
+    );
+
+  const merged = new Map();
+  for (const group of candidates) {
+    const key = [...group.wallets].sort().join(',');
+    const existing = merged.get(key);
+    if (existing) {
+      existing.alsoSources.push({ level: group.level, source: group.source });
+      continue;
+    }
+    merged.set(key, { ...group, alsoSources: [] });
+  }
+
+  const clusters = [...merged.values()].map((group, index) => ({
+    id: `C${index + 1}`,
+    level: group.level,
+    source: group.source,
+    alsoSources: group.alsoSources,
+    wallets: group.wallets,
+    size: group.wallets.length,
+    // Rank, not a hash: the bubblemap paints the three largest clusters with
+    // the three validated slots, so the badge colour must follow the same
+    // ordering or the legend and the map disagree.
+    colorIndex: index,
+  }));
 
   for (const trader of traders) {
     trader.clusters = clusters
@@ -350,7 +369,9 @@ function buildFlowGraph({ traders, clusters, nativeUsd, tokenSymbol, limit = 14,
       pnlUsd: trader.pnlUsd,
       pnlPct: trader.pnlPct,
       tokensIn: trader.tokensIn,
+      tokensOut: trader.tokensOut,
       remaining: trader.remaining,
+      withdrawnUsd: trader.withdrawnUsd,
       sniper: trader.sniper,
       timeCluster: trader.timeCluster,
       symbol: tokenSymbol,
@@ -409,9 +430,10 @@ function buildFlowGraph({ traders, clusters, nativeUsd, tokenSymbol, limit = 14,
       const priced = incoming.filter((l) => l.usd !== null);
       node.receivedUsd = priced.length ? round(priced.reduce((s, l) => s + l.usd, 0), 2) : null;
       node.sourceCount = new Set(incoming.map((l) => l.source)).size;
-      node.attributedPnlUsd = rollup(
-        top.filter((t) => (t.exits || []).some((e) => e.address === node.id))
-      ).pnlUsd;
+      const payers = top.filter((t) => (t.exits || []).some((e) => e.address === node.id));
+      const totals = rollup(payers);
+      node.attributedPnlUsd = totals.pnlUsd;
+      node.tokensOut = totals.tokensOut;
     }
     if (node.kind === 'funder' || node.kind === 'origin') {
       const outgoing = links.filter((l) => l.source === node.id);
@@ -419,7 +441,12 @@ function buildFlowGraph({ traders, clusters, nativeUsd, tokenSymbol, limit = 14,
       node.fundedUsd = priced.length ? round(priced.reduce((s, l) => s + l.usd, 0), 2) : null;
       node.fundedCount = new Set(outgoing.map((l) => l.target)).size;
       const funded = top.filter((t) => t.funding?.from === node.id || t.depth2?.from === node.id);
-      node.attributedPnlUsd = rollup(funded).pnlUsd;
+      const totals = rollup(funded);
+      node.attributedPnlUsd = totals.pnlUsd;
+      node.tokensIn = totals.tokensIn;
+      node.tokensOut = totals.tokensOut;
+      node.withdrawnUsd = totals.withdrawnUsd;
+      node.cluster = clusterOf.get(funded[0]?.address)?.id || null;
     }
   }
 
