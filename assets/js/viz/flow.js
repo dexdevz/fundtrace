@@ -378,7 +378,7 @@ export function renderFlow(container, data, { onSelect } = {}) {
   svg.addEventListener('pointercancel', endPointer);
   svg.addEventListener('pointerleave', hideTip);
 
-  stage.append(svg, controls);
+  stage.append(svg);
   container.append(
     stage,
     el('div', { class: 'flowlegend' }, [
@@ -398,6 +398,7 @@ export function renderFlow(container, data, { onSelect } = {}) {
           ])
         )
       ),
+      controls,
     ])
   );
 

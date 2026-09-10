@@ -604,6 +604,11 @@
   color: var(--ink-3);
 }
 
+.flowlegend .viz__controls {
+  position: static;
+  margin-left: auto;
+}
+
 .flowlegend ul {
   display: flex;
   flex-wrap: wrap;
