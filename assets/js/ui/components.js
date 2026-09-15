@@ -25,6 +25,18 @@ export function panel({ title, subtitle, actions, body, flush = false, id }) {
   ]);
 }
 
+/**
+ * A panel whose body is a visualisation. The render call is deferred to a
+ * microtask so the pane is in the document - the graph surface measures its own
+ * container to pick a coordinate space, and cannot do that before it is there.
+ */
+export function vizPanel({ title, subtitle, render, id }) {
+  const host = el('div');
+  const node = panel({ title, subtitle, flush: true, body: host, id });
+  queueMicrotask(() => render(host));
+  return node;
+}
+
 export function tiles(items) {
   return el(
     'div',

@@ -13,12 +13,12 @@ two Vercel serverless functions that read indexed chain data through Alchemy.
 
 | Tab | Contents |
 | --- | --- |
-| Overview | Balance, in/out/net flow, counterparty concentration (Gini), first activity, signals, activity histogram |
+| Overview | Balance, in/out/net flow, counterparty concentration (Gini), first activity, signals, activity histogram, and every counterparty as a bubble grouped by direction |
 | Funding Trace | Interactive trace graph plus a hop-by-hop ladder walking up to 4 hops back to the deepest provable source, with amount, block, timestamp and tx for each hop |
-| Money Flow | Every indexed native and ERC-20 transfer — direction, counterparties, amount, asset, block, time, tx |
-| Linked Wallets | Sibling wallets financed by the same L1 and L2 source, with the funding amount and block for each |
-| Counterparties | Every address exchanged with, ranked by volume: received, sent, net, tx count, first/last seen |
-| Tokens | Per-token position: received, sent, net held, transfer count, distinct counterparties |
+| Money Flow | Every indexed native and ERC-20 transfer — direction, counterparties, amount, asset, block, time, tx — over a bubble chart of the largest transfers |
+| Linked Wallets | Sibling wallets financed by the same L1 and L2 source, with the funding amount and block for each, as bubble groups per level |
+| Counterparties | Every address exchanged with, ranked by volume: received, sent, net, tx count, first/last seen, plus a bubble chart sized by volume |
+| Tokens | Per-token position: received, sent, net held, transfer count, distinct counterparties, as bubbles sized by transfer count |
 
 **Multi-wallet mode** — add wallets row by row, paste a list (newline, comma,
 semicolon or tab separated) or upload a CSV. Every wallet is traced two levels
@@ -26,12 +26,12 @@ back up its funding chain, then the wallets are related to each other:
 
 | Tab | Contents |
 | --- | --- |
-| Overview | Wallets traced, linked vs unlinked, relationship and group counts, shared funders, tightest funding window, combined balance and flow, set-wide signals |
-| Relationships | Every linked pair with what connects them, the evidence behind it (amounts, blocks, funding tx, shared addresses) and a 0–100 strength, plus the shared-counterparty ledger |
-| Funders | Sources that financed more than one of the wallets, which wallets each financed and the block window they were financed in, plus the L1/L2 funding chain per wallet |
-| Groups | Connected sets of related wallets — what links them, the funding sources involved, and the wallets nothing connected |
+| Overview | Wallets traced, linked vs unlinked, relationship and group counts, shared funders, tightest funding window, combined balance and flow, set-wide signals, and the whole set as bubbles sized by value moved |
+| Relationships | A relationship web of the submitted wallets — bubble area is how many others each is linked to — then every linked pair with what connects them, the evidence behind it (amounts, blocks, funding tx, shared addresses) and a 0–100 strength, plus the shared-counterparty ledger and its bubbles |
+| Funders | Who financed whom as a graph, funding sources as bubbles sized by what they sent, then the sources that financed more than one wallet and the L1/L2 funding chain per wallet |
+| Groups | One bubble cluster per group, then what links each group, the funding sources involved, and the wallets nothing connected |
 | Network | Force-directed graph: submitted wallets in the middle, funders one and two hops up, shared counterparties on the outside |
-| Wallets | Per wallet: group, link count, balance, in/out/net, transfers, counterparties, hops traced, first seen and last activity |
+| Wallets | Bubbles sized by native balance, then per wallet: group, link count, balance, in/out/net, transfers, counterparties, hops traced, first seen and last activity |
 
 Four relationship types are reported, all of them two-levels-deep statements
 about indexed transfers:
@@ -55,15 +55,22 @@ touches.
 
 | Tab | Contents |
 | --- | --- |
-| Overview | Minted/circulating/burned supply, holder count, top-10 and top-50 share, Gini, HHI, sniper count, activity histogram |
+| Overview | Minted/circulating/burned supply, holder count, top-10 and top-50 share, Gini, HHI, sniper count, activity histogram, and a bubble split of who holds the mint |
 | Bubblemap | Force-directed map — bubble area is supply share, colour is funding cluster, edges are weighted token transfers. Drag, pinch-zoom, click to isolate a wallet, with a docked inspector |
 | Fund Flow | Start-to-end tracer: origin source → direct funder → trader → exit wallet in ordered lanes, with USD on every link and PNL on every node. Click any wallet to isolate its whole chain, pan and pinch-zoom |
-| PNL | Cumulative PNL by funding cluster, by funding source, and by exit wallet — invested, realized, still holding, net, and the winner/loser split |
-| Holders | Balance, supply share, received/sent, buys/sells, counterparties, first seen, blocks after mint, behaviour tags |
-| Top Traders | Ranked by capital deployed; invested, realized, still holding, PNL, value moved out, links, tokens in/out, sold %, entry block, plus a per-trader funding trace |
-| Clusters | Wallets grouped by shared L1/L2 funder, and timing groups funded inside a 60-block window |
-| Deployer | Mint recipient, mint sender, amount, still held vs moved out, mint block and transaction |
-| Transfers | The raw transfer ledger with per-transfer supply share |
+| PNL | Funding clusters as bubbles sized by capital deployed and coloured by gain or loss, then cumulative PNL by funding cluster, by funding source, and by exit wallet — invested, realized, still holding, net, and the winner/loser split |
+| Holders | A bubble chart sized by supply share and coloured by cluster, then balance, supply share, received/sent, buys/sells, counterparties, first seen, blocks after mint, behaviour tags |
+| Top Traders | Bubbles sized by capital deployed and coloured by PNL, then the ranking: invested, realized, still holding, PNL, value moved out, links, tokens in/out, sold %, entry block, plus a per-trader funding trace |
+| Clusters | One bubble cluster per shared funder, ringed where the wallets were also funded inside a tight window, then the cluster and timing-group tables |
+| Deployer | Mint recipient, mint sender, amount, still held vs moved out as two bubbles, mint block and transaction |
+| Transfers | Bubbles of the largest transfers by supply share — mint, burn or wallet to wallet — over the raw transfer ledger |
+
+**Every tab leads with a picture.** Where the rows describe a network the tab
+draws that network; otherwise it draws them as a packed bubble chart, where
+bubble *area* is the measure (`r = sqrt(value / max)`), colour is the category,
+and each bubble is labelled directly so identity never rests on colour. Both
+kinds of picture pan, pinch-zoom, drag and click to isolate, and every bubble
+carries the row's numbers in its tooltip.
 
 Every table sorts, filters, paginates and exports to CSV. On phones rows
 collapse into labelled cards and the tabs become a fixed bottom rail.
@@ -187,7 +194,8 @@ assets/js/
   viz/bubblemap.js         Token bubblemap
   viz/flow.js              Start-to-end fund-flow tracer (layered layout)
   viz/trace.js             Funding trace graph
-  viz/relations.js         Multi-wallet relationship graph
+  viz/relations.js         Multi-wallet relationship, web and funder graphs
+  viz/bubbles.js           Packed bubble chart shared by every tab
   viz/timeline.js          Diverging activity histogram
   views/wallet.js          Wallet tabs
   views/multi.js           Multi-wallet tabs
@@ -217,7 +225,9 @@ The three categorical slots, the diverging in/out pair and the status ramp in
 floor, colour-vision-deficiency separation and contrast. Only three cluster
 colours are used because only three clear the all-pairs CVD floor; clusters past
 the third fold into a neutral slot. Every clustered bubble also carries its
-cluster id as a direct label, so identity never depends on colour alone.
+cluster id as a direct label, so identity never depends on colour alone. Bubble
+packs split into groups get a caption under each cluster for the same reason,
+and a bubble that cannot be priced is grey rather than a coloured zero.
 
 ## Limitations
 

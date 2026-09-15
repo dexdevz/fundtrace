@@ -20,10 +20,16 @@ import {
   riskPanel,
   signed,
   tiles,
+  vizPanel,
 } from '../ui/components.js';
 import { dataTable } from '../ui/table.js';
+import { addressBubble, renderBubbles } from '../viz/bubbles.js';
 import { renderTimeline } from '../viz/timeline.js';
 import { renderTraceGraph } from '../viz/trace.js';
+
+const IN_COLOR = 'var(--flow-in)';
+const OUT_COLOR = 'var(--flow-out)';
+const BOTH_COLOR = 'var(--series-3)';
 
 export function walletTabs(data) {
   const s = data.summary;
@@ -147,6 +153,41 @@ function overviewPane(data) {
             },
           ])
         : emptyState('No external native funding was found for this wallet.'),
+    }),
+    vizPanel({
+      title: 'Where the value went',
+      subtitle: 'Every counterparty as a bubble, split by which way the value moved',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.counterparties.map((row) =>
+            addressBubble(row.address, {
+              label: `..${row.address.slice(-6)}`,
+              group: row.direction,
+              value: row.volume,
+              display: amount(row.volume, 6),
+              color: row.direction === 'in' ? IN_COLOR : row.direction === 'out' ? OUT_COLOR : BOTH_COLOR,
+              rows: [
+                ['Received from', amount(row.inValue, 6)],
+                ['Sent to', amount(row.outValue, 6)],
+                ['Transfers', integer(row.txCount)],
+              ],
+            })
+          ),
+          groups: [
+            { id: 'in', label: 'Funded this wallet' },
+            { id: 'both', label: 'Both ways' },
+            { id: 'out', label: 'Received from it' },
+          ].filter((group) => data.counterparties.some((row) => row.direction === group.id)),
+          legend: [
+            { color: IN_COLOR, label: 'Only sent value to this wallet' },
+            { color: BOTH_COLOR, label: 'Value moved both ways' },
+            { color: OUT_COLOR, label: 'Only received value from it' },
+          ],
+          valueLabel: 'Total volume',
+          limit: 60,
+          ariaLabel: 'Bubble chart of counterparties grouped by direction of value',
+          emptyMessage: 'No native counterparties were indexed.',
+        }),
     }),
     riskPanel(data.risk, { title: 'Signals' }),
     panel({
@@ -283,6 +324,39 @@ function flowPane(data) {
   });
 
   return el('div', { class: 'stack' }, [
+    vizPanel({
+      title: 'Transfers as bubbles',
+      subtitle: 'The largest indexed transfers - area is the amount, colour is the direction',
+      render: (host) =>
+        renderBubbles(host, {
+          items: rows.map((row) => ({
+            id: `${row.hash}-${row.from}-${row.to}-${row.block}`,
+            label: row.direction === 'in' ? 'IN' : 'OUT',
+            value: row.value,
+            display: `${amount(row.value, 6)} ${row.asset || ''}`.trim(),
+            color: row.direction === 'in' ? IN_COLOR : OUT_COLOR,
+            title: `${row.direction === 'in' ? 'Received from' : 'Sent to'} ${shortAddress(
+              row.direction === 'in' ? row.from : row.to,
+              8
+            )}`,
+            subtitle: row.direction === 'in' ? row.from : row.to,
+            rows: [
+              ['Asset', row.asset || '-'],
+              ['Type', row.category || '-'],
+              ['Block', blockNumber(row.block)],
+              ['Time', row.ts ? timestamp(row.ts) : '-'],
+            ],
+          })),
+          legend: [
+            { color: IN_COLOR, label: 'Value in' },
+            { color: OUT_COLOR, label: 'Value out' },
+          ],
+          valueLabel: 'Amount',
+          hint: 'Amounts are per transfer and per asset, so bubbles compare within an asset, not across',
+          ariaLabel: 'Bubble chart of indexed transfers, sized by amount',
+          emptyMessage: 'No transfers were indexed for this wallet.',
+        }),
+    }),
     panel({
       title: 'Money flow',
       subtitle: `${integer(rows.length)} indexed native and token transfers, newest first`,
@@ -304,6 +378,57 @@ function linkedPane(data) {
       )
     );
   }
+
+  body.append(
+    vizPanel({
+      title: 'Linked wallets as bubbles',
+      subtitle: 'Every wallet financed by the same source - area is what it was funded with',
+      render: (host) =>
+        renderBubbles(host, {
+          items: [
+            ...l1.map((row) =>
+              addressBubble(row.address, {
+                label: `..${row.address.slice(-6)}`,
+                group: 'l1',
+                value: row.value,
+                display: amount(row.value, 6),
+                color: 'var(--series-1)',
+                rows: [
+                  ['Funded by', `${shortAddress(data.funding.l1Source, 8)} (L1)`],
+                  ['First funded', blockNumber(row.firstBlock)],
+                  ['Transfers', integer(row.txCount)],
+                ],
+              })
+            ),
+            ...l2.map((row) =>
+              addressBubble(row.address, {
+                label: `..${row.address.slice(-6)}`,
+                group: 'l2',
+                value: row.value,
+                display: amount(row.value, 6),
+                color: 'var(--series-3)',
+                rows: [
+                  ['Funded by', `${shortAddress(data.funding.l2Source, 8)} (L2)`],
+                  ['First funded', blockNumber(row.firstBlock)],
+                  ['Transfers', integer(row.txCount)],
+                ],
+              })
+            ),
+          ],
+          groups: [
+            ...(l1.length ? [{ id: 'l1', label: `Direct funder - ${l1.length}` }] : []),
+            ...(l2.length ? [{ id: 'l2', label: `Second hop - ${l2.length}` }] : []),
+          ],
+          legend: [
+            { color: 'var(--series-1)', label: 'Financed by the direct funder (L1)' },
+            { color: 'var(--series-3)', label: 'Financed by the second-hop funder (L2)' },
+          ],
+          valueLabel: 'Funded with',
+          ariaLabel: 'Bubble chart of wallets financed by the same sources',
+          emptyMessage: 'No other wallets were funded by these sources in the indexed history.',
+        }),
+    })
+  );
 
   body.append(
     panel({
@@ -398,6 +523,37 @@ function counterpartyPane(data) {
   });
 
   return el('div', { class: 'stack' }, [
+    vizPanel({
+      title: 'Counterparties as bubbles',
+      subtitle: 'Area is the total value exchanged - colour is which way it went',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.counterparties.map((row) =>
+            addressBubble(row.address, {
+              label: row.direction.toUpperCase(),
+              value: row.volume,
+              display: amount(row.volume, 6),
+              color: row.direction === 'in' ? IN_COLOR : row.direction === 'out' ? OUT_COLOR : BOTH_COLOR,
+              rows: [
+                ['Received from', amount(row.inValue, 6)],
+                ['Sent to', amount(row.outValue, 6)],
+                ['Net', `${row.net > 0 ? '+' : ''}${amount(row.net, 6)}`],
+                ['Transfers', integer(row.txCount)],
+                ['First seen', blockNumber(row.firstBlock)],
+                ['Last seen', blockNumber(row.lastBlock)],
+              ],
+            })
+          ),
+          legend: [
+            { color: IN_COLOR, label: 'Only sent value to this wallet' },
+            { color: OUT_COLOR, label: 'Only received value from it' },
+            { color: BOTH_COLOR, label: 'Value moved both ways' },
+          ],
+          valueLabel: 'Total volume',
+          ariaLabel: 'Bubble chart of counterparties, sized by value exchanged',
+          emptyMessage: 'No native counterparties were indexed.',
+        }),
+    }),
     panel({
       title: 'Counterparties',
       subtitle: 'Every address this wallet exchanged native value with, ranked by volume',
@@ -433,6 +589,37 @@ function tokenPane(data) {
   });
 
   return el('div', { class: 'stack' }, [
+    vizPanel({
+      title: 'Token positions as bubbles',
+      subtitle: 'Area is how many transfers the wallet made in that token - colour is whether it still holds it',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.tokens.map((row) => ({
+            id: row.contract,
+            label: row.symbol,
+            value: row.txCount,
+            display: `${integer(row.txCount)} transfers`,
+            color: row.balance > 0 ? IN_COLOR : row.balance < 0 ? OUT_COLOR : 'var(--series-other)',
+            title: row.symbol,
+            subtitle: row.contract,
+            rows: [
+              ['Received', amount(row.inValue)],
+              ['Sent', amount(row.outValue)],
+              ['Net held', `${row.balance > 0 ? '+' : ''}${amount(row.balance)}`],
+              ['Counterparties', integer(row.counterparties)],
+              ['First seen', blockNumber(row.firstBlock)],
+            ],
+          })),
+          legend: [
+            { color: IN_COLOR, label: 'Still holding a net position' },
+            { color: OUT_COLOR, label: 'Sent out more than it received' },
+            { color: 'var(--series-other)', label: 'Net flat' },
+          ],
+          valueLabel: 'Transfers',
+          ariaLabel: 'Bubble chart of token positions, sized by transfer count',
+          emptyMessage: 'This wallet has no indexed ERC-20 activity.',
+        }),
+    }),
     panel({
       title: 'Token positions',
       subtitle:

@@ -3,6 +3,7 @@
 import { addressUrl } from '../api.js';
 import { el } from '../dom.js';
 import {
+  ZERO_ADDRESS,
   amount,
   blockNumber,
   integer,
@@ -28,12 +29,36 @@ import {
   tagList,
   tiles,
   usdCell,
+  vizPanel,
   winLossCell,
 } from '../ui/components.js';
 import { dataTable } from '../ui/table.js';
+import { addressBubble, renderBubbles, seriesColor } from '../viz/bubbles.js';
 import { bubbleInspector, renderBubblemap } from '../viz/bubblemap.js';
 import { renderFlow } from '../viz/flow.js';
 import { renderTimeline } from '../viz/timeline.js';
+
+const BURN_SINKS = new Set([
+  ZERO_ADDRESS,
+  '0x000000000000000000000000000000000000dead',
+  '0x0000000000000000000000000000000000000001',
+]);
+
+const GAIN = 'var(--status-good)';
+const LOSS = 'var(--status-critical)';
+const UNPRICED = 'var(--series-other)';
+
+/** Gain, loss, or the honest grey of a position that cannot be priced. */
+function pnlColor(value) {
+  if (value === null || value === undefined) return UNPRICED;
+  return value > 0 ? GAIN : value < 0 ? LOSS : UNPRICED;
+}
+
+const PNL_LEGEND = [
+  { color: GAIN, label: 'Up on the position' },
+  { color: LOSS, label: 'Down on the position' },
+  { color: UNPRICED, label: 'Flat, or no priced cost basis' },
+];
 
 export function tokenTabs(data) {
   return [
@@ -114,6 +139,7 @@ function overviewPane(data) {
         },
       ]),
     }),
+    supplySplitPanel(data),
     riskPanel(data.risk, { title: 'Signals' }),
     panel({
       title: 'Transfer activity',
@@ -269,8 +295,101 @@ function flowPane(data) {
   ]);
 }
 
+/** Who holds the supply, as four bubbles: the concentration at a glance. */
+function supplySplitPanel(data) {
+  const { stats, supply } = data;
+  const burnedShare = supply.minted ? (supply.burned / supply.minted) * 100 : 0;
+  const top10 = stats.top10Share || 0;
+  const next40 = Math.max(0, (stats.top50Share || 0) - top10);
+  const rest = Math.max(0, 100 - (stats.top50Share || 0) - burnedShare);
+
+  return vizPanel({
+    title: 'Who holds the supply',
+    subtitle: 'Bubble area is the share of minted supply each slice of the holder list controls',
+    render: (host) =>
+      renderBubbles(host, {
+        items: [
+          {
+            id: 'top10',
+            label: 'TOP 10',
+            value: top10,
+            display: percent(top10, 2),
+            color: 'var(--status-critical)',
+            title: 'The ten largest holders',
+            rows: [['Holders', integer(Math.min(10, stats.holderCount))]],
+          },
+          {
+            id: 'next40',
+            label: 'NEXT 40',
+            value: next40,
+            display: percent(next40, 2),
+            color: 'var(--series-2)',
+            title: 'Holders 11 to 50',
+            rows: [['Top 50 combined', percent(stats.top50Share, 2)]],
+          },
+          {
+            id: 'rest',
+            label: 'EVERYONE ELSE',
+            value: rest,
+            display: percent(rest, 2),
+            color: 'var(--series-1)',
+            title: 'Every holder past the top 50',
+            rows: [['Holders in total', integer(stats.holderCount)]],
+          },
+          {
+            id: 'burned',
+            label: 'BURNED',
+            value: burnedShare,
+            display: percent(burnedShare, 2),
+            color: 'var(--series-other)',
+            title: 'Burned supply',
+            rows: [['Tokens burned', amount(supply.burned)]],
+          },
+        ].filter((item) => item.value > 0),
+        legend: [
+          { color: 'var(--status-critical)', label: 'Top 10 holders' },
+          { color: 'var(--series-2)', label: 'Holders 11-50' },
+          { color: 'var(--series-1)', label: 'Everyone else' },
+          { color: 'var(--series-other)', label: 'Burned' },
+        ],
+        valueLabel: 'Share of minted supply',
+        hint: 'Shares are of minted supply, so the four bubbles add up to the whole mint',
+        ariaLabel: 'Bubbles showing how minted supply is split across the holder list',
+        emptyMessage: 'No holder balances could be reconstructed.',
+      }),
+  });
+}
+
 function pnlPane(data) {
   const pnl = data.pnl || {};
+
+  const pnlBubbles = vizPanel({
+    title: 'Funding clusters as bubbles',
+    subtitle: 'Area is how much that cluster put in - colour is whether the book is up or down',
+    render: (host) =>
+      renderBubbles(host, {
+        items: (pnl.clusterPnl || []).map((row) => ({
+          id: row.id,
+          label: row.id,
+          value: row.investedUsd || row.withdrawnUsd || row.size,
+          display: row.investedUsd ? usd(row.investedUsd) : `${integer(row.size)} wallets`,
+          color: pnlColor(row.pnlUsd),
+          title: `${row.id} - ${integer(row.size)} wallets`,
+          subtitle: `Shared ${row.level} funder: ${row.source}`,
+          rows: [
+            ['PNL', row.pnlUsd === null || row.pnlUsd === undefined ? 'Not priced' : usdSigned(row.pnlUsd)],
+            ['Invested', row.investedUsd ? usd(row.investedUsd) : '-'],
+            ['Realized', row.realizedUsd ? usd(row.realizedUsd) : '-'],
+            ['Value moved out', row.withdrawnUsd ? usd(row.withdrawnUsd) : '-'],
+            ['Wallets', integer(row.size)],
+          ],
+        })),
+        legend: PNL_LEGEND,
+        valueLabel: 'Capital in',
+        ariaLabel: 'Bubble chart of funding clusters, sized by capital deployed',
+        emptyMessage: 'No two trading wallets share a funding source, so there is no cluster book.',
+      }),
+  });
 
   const clusterPnlTable = dataTable({
     rows: pnl.clusterPnl || [],
@@ -439,6 +558,7 @@ function pnlPane(data) {
   return el('div', { class: 'stack' }, [
     priceBar(data),
     proceedsNote(data),
+    pnlBubbles,
     panel({
       title: 'Cumulative PNL and extraction by funding cluster',
       subtitle:
@@ -522,6 +642,43 @@ function holdersPane(data) {
   });
 
   return el('div', { class: 'stack' }, [
+    vizPanel({
+      title: 'Holders as bubbles',
+      subtitle: 'Area is supply share - colour is the funding cluster the wallet belongs to',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.holders.map((row) =>
+            addressBubble(row.address, {
+              label: row.clusters?.[0]?.id || `#${row.rank}`,
+              value: row.share || 0,
+              display: percent(row.share, 3),
+              color: row.tags?.includes('deployer')
+                ? 'var(--status-critical)'
+                : seriesColor(row.clusters?.[0]?.colorIndex ?? null),
+              rows: [
+                ['Rank', `#${row.rank}`],
+                ['Balance', amount(row.balance)],
+                ['Received', amount(row.inflow)],
+                ['Sent', amount(row.outflow)],
+                ['Transfers', integer(row.txCount)],
+                ['Cluster', row.clusters?.[0] ? `${row.clusters[0].id} (${row.clusters[0].size})` : 'None'],
+                ['Tags', (row.tags || []).join(', ')],
+              ],
+            })
+          ),
+          legend: [
+            ...(data.clusters || []).slice(0, 3).map((cluster) => ({
+              color: seriesColor(cluster.colorIndex),
+              label: `${cluster.id} - ${cluster.size} wallets, shared ${cluster.level} funder`,
+            })),
+            { color: 'var(--series-other)', label: 'Unclustered holder' },
+            { color: 'var(--status-critical)', label: 'Deployer' },
+          ],
+          valueLabel: 'Supply share',
+          ariaLabel: 'Bubble chart of holders, sized by supply share',
+          emptyMessage: 'No holder balances could be reconstructed.',
+        }),
+    }),
     panel({
       title: 'Holders',
       subtitle: `${integer(data.holders.length)} wallets with a positive balance, ranked by size`,
@@ -623,6 +780,39 @@ function tradersPane(data) {
   }
 
   return el('div', { class: 'stack' }, [
+    vizPanel({
+      title: 'Traders as bubbles',
+      subtitle: 'Area is the capital that wallet deployed - colour is whether it is up or down on the position',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.traders.map((row) =>
+            addressBubble(row.address, {
+              label: row.clusters?.[0]?.id || (row.sniper ? 'SNIPER' : ''),
+              value: row.investedUsd ?? row.tokensIn ?? 0,
+              display: row.investedUsd === null || row.investedUsd === undefined
+                ? `${amount(row.tokensIn)} tokens in`
+                : usd(row.investedUsd),
+              color: pnlColor(row.pnlUsd),
+              rows: [
+                ['PNL', row.pnlUsd === null || row.pnlUsd === undefined ? 'Not priced' : usdSigned(row.pnlUsd)],
+                ['Invested', row.investedUsd ? usd(row.investedUsd) : '-'],
+                ['Realized', row.realizedUsd ? usd(row.realizedUsd) : '-'],
+                ['Tokens in', amount(row.tokensIn)],
+                ['Tokens out', amount(row.tokensOut)],
+                ['Still holding', amount(row.remaining)],
+                ['Supply share', percent(row.supplyShare, 3)],
+                ['Cluster', row.clusters?.[0]?.id || 'None'],
+                ['Entry', row.sniper ? 'Sniped near mint' : blockNumber(row.firstBlock)],
+              ],
+            })
+          ),
+          legend: PNL_LEGEND,
+          valueLabel: 'Capital deployed',
+          hint: 'A grey bubble is a wallet with no priced cost basis, not a wallet that broke even',
+          ariaLabel: 'Bubble chart of traders, sized by capital deployed and coloured by PNL',
+          emptyMessage: 'No trading wallets were identified.',
+        }),
+    }),
     panel({
       title: 'Top traders',
       subtitle: 'Ranked by provable native capital deployed, then by cluster membership and volume',
@@ -802,7 +992,57 @@ function clustersPane(data) {
     ],
   });
 
+  const timingOf = new Map();
+  for (const group of data.timeClusters || []) {
+    for (const wallet of group.wallets) timingOf.set(wallet, group);
+  }
+
   return el('div', { class: 'stack' }, [
+    vizPanel({
+      title: 'Clusters as bubble groups',
+      subtitle: 'One cluster of bubbles per shared funder - a ringed bubble was funded inside a tight block window',
+      render: (host) =>
+        renderBubbles(host, {
+          items: (data.clusters || []).flatMap((cluster) =>
+            cluster.wallets.map((wallet) => {
+              const trader = data.traders.find((t) => t.address === wallet);
+              const timing = timingOf.get(wallet);
+              return addressBubble(wallet, {
+                label: `..${wallet.slice(-6)}`,
+                group: cluster.id,
+                value: trader?.supplyShare || trader?.tokensIn || 1,
+                display: trader ? percent(trader.supplyShare, 3) : 'Not a ranked trader',
+                color: timing ? 'var(--status-warning)' : seriesColor(cluster.colorIndex),
+                rows: [
+                  ['Cluster', `${cluster.id} - ${integer(cluster.size)} wallets`],
+                  ['Shared source', cluster.source],
+                  ['Depth', cluster.level === 'L1' ? 'Direct funder' : 'Second-hop funder'],
+                  ['Timing group', timing ? `${timing.id} - ${integer(timing.spanBlocks)} block window` : 'None'],
+                  ['Tokens in', trader ? amount(trader.tokensIn) : '-'],
+                ],
+              });
+            })
+          ),
+          groups: (data.clusters || []).map((cluster) => ({
+            id: cluster.id,
+            label: `${cluster.id} - ${cluster.size} wallets`,
+          })),
+          legend: [
+            ...(data.clusters || []).slice(0, 3).map((cluster) => ({
+              color: seriesColor(cluster.colorIndex),
+              label: `${cluster.id} - shared ${cluster.level} funder`,
+            })),
+            ...((data.clusters || []).length > 3
+              ? [{ color: 'var(--series-other)', label: `Clusters past the third (${data.clusters.length - 3})` }]
+              : []),
+            { color: 'var(--status-warning)', label: 'Also funded inside a tight block window' },
+          ],
+          valueLabel: 'Supply share',
+          hint: 'One cluster per shared funder - drag a bubble out to read it',
+          ariaLabel: 'Bubble groups of wallets that share a funding source',
+          emptyMessage: 'No two trading wallets share a funding source.',
+        }),
+    }),
     panel({
       title: 'Funding clusters',
       subtitle:
@@ -874,6 +1114,48 @@ function devPane(data) {
         { label: 'Mint time', value: dev.mintTs ? timestamp(dev.mintTs) : '-' },
       ]),
     }),
+    vizPanel({
+      title: 'What the deployer did with the supply',
+      subtitle: 'Area is the token amount - what it still holds against what it has moved on',
+      render: (host) =>
+        renderBubbles(host, {
+          items: [
+            {
+              id: 'held',
+              label: 'STILL HELD',
+              value: dev.devHolding || 0,
+              display: amount(dev.devHolding),
+              color: 'var(--series-1)',
+              title: 'Still held by the deployer',
+              subtitle: dev.mintRecipient,
+              rows: [
+                ['Share of supply', percent(dev.devHoldingShare, 2)],
+                ['Received in total', amount(dev.devReceived)],
+              ],
+            },
+            {
+              id: 'moved',
+              label: 'MOVED OUT',
+              value: dev.devSold || 0,
+              display: amount(dev.devSold),
+              color: 'var(--series-2)',
+              title: 'Moved out of the deployer wallet',
+              subtitle: dev.mintRecipient,
+              rows: [
+                ['Share of what it received', percent(dev.devSoldShare, 2)],
+                ['Received in total', amount(dev.devReceived)],
+              ],
+            },
+          ],
+          legend: [
+            { color: 'var(--series-1)', label: 'Still in the deployer wallet' },
+            { color: 'var(--series-2)', label: 'Moved out of it' },
+          ],
+          valueLabel: 'Tokens',
+          hint: 'Moved out is not the same as sold - it is everything that left the wallet',
+          ariaLabel: 'Bubbles comparing the supply the deployer still holds against what it moved out',
+        }),
+    }),
     panel({
       title: 'Mint transaction',
       flush: true,
@@ -908,6 +1190,44 @@ function transfersPane(data) {
   });
 
   return el('div', { class: 'stack' }, [
+    vizPanel({
+      title: 'Transfers as bubbles',
+      subtitle: 'The largest indexed transfers by supply share - mints, burns and wallet-to-wallet moves',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.transfers.map((row) => {
+            const kind = row.from === ZERO_ADDRESS ? 'mint' : BURN_SINKS.has(row.to) ? 'burn' : 'move';
+            return {
+              id: `${row.hash}-${row.from}-${row.to}-${row.block}`,
+              label: kind === 'move' ? '' : kind.toUpperCase(),
+              value: row.share || 0,
+              display: `${amount(row.value)} (${percent(row.share, 4)})`,
+              color:
+                kind === 'mint'
+                  ? 'var(--status-critical)'
+                  : kind === 'burn'
+                    ? 'var(--series-other)'
+                    : 'var(--series-1)',
+              title: `${shortAddress(row.from, 6)} -> ${shortAddress(row.to, 6)}`,
+              subtitle: row.hash,
+              rows: [
+                ['From', row.from],
+                ['To', row.to],
+                ['Block', blockNumber(row.block)],
+                ['Time', row.ts ? timestamp(row.ts) : '-'],
+              ],
+            };
+          }),
+          legend: [
+            { color: 'var(--status-critical)', label: 'Mint from the zero address' },
+            { color: 'var(--series-other)', label: 'Burn to a dead address' },
+            { color: 'var(--series-1)', label: 'Wallet to wallet' },
+          ],
+          valueLabel: 'Supply share',
+          ariaLabel: 'Bubble chart of token transfers, sized by supply share',
+          emptyMessage: 'No transfers were indexed for this token.',
+        }),
+    }),
     panel({
       title: 'Transfer ledger',
       subtitle: `Most recent ${integer(data.transfers.length)} indexed transfers`,

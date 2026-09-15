@@ -10,9 +10,20 @@ import {
   shortAddress,
   timestamp,
 } from '../format.js';
-import { addressCell, emptyState, hashCell, note, panel, riskPanel, signed, tiles } from '../ui/components.js';
+import {
+  addressCell,
+  emptyState,
+  hashCell,
+  note,
+  panel,
+  riskPanel,
+  signed,
+  tiles,
+  vizPanel,
+} from '../ui/components.js';
 import { dataTable } from '../ui/table.js';
-import { renderRelationGraph } from '../viz/relations.js';
+import { addressBubble, renderBubbles, seriesColor } from '../viz/bubbles.js';
+import { renderFunderGraph, renderPairGraph, renderRelationGraph } from '../viz/relations.js';
 
 const RELATION_LABEL = {
   funder: 'Funded it',
@@ -48,6 +59,21 @@ function relationBadges(types) {
       el('span', { class: `badge badge--${RELATION_TONE[type] || 'other'}`, text: RELATION_LABEL[type] || type })
     )
   );
+}
+
+const GROUP_COLOR = (row) => (row.group ? seriesColor(row.colorIndex) : 'var(--series-other)');
+
+/** Legend entries for the group colouring, shared by every bubble pack here. */
+function groupLegend(data, { unlinkedLabel = 'No link to the rest' } = {}) {
+  return [
+    ...data.groups.slice(0, 3).map((group) => ({
+      color: seriesColor(group.colorIndex),
+      label: `${group.id} - ${group.size} wallets`,
+    })),
+    data.groups.length > 3
+      ? { color: 'var(--series-other)', label: `Other groups (${data.groups.length - 3}) and unlinked` }
+      : { color: 'var(--series-other)', label: unlinkedLabel },
+  ];
 }
 
 function walletChips(addresses, limit = 8) {
@@ -121,6 +147,34 @@ function overviewPane(data) {
           sub: `Net ${s.netFlow > 0 ? '+' : ''}${amount(s.netFlow, 6)}`,
         },
       ]),
+    }),
+    vizPanel({
+      title: 'The set as bubbles',
+      subtitle: 'One bubble per submitted wallet - area is the value it moved, colour is its group',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.wallets.map((row) =>
+            addressBubble(row.address, {
+              label: row.group || 'SOLO',
+              value: (row.inValue || 0) + (row.outValue || 0),
+              display: `${amount((row.inValue || 0) + (row.outValue || 0), 6)} moved`,
+              color: GROUP_COLOR(row),
+              rows: [
+                ['Group', row.group || 'None - no link to the rest'],
+                ['Linked wallets', integer(row.links)],
+                ['In', amount(row.inValue, 6)],
+                ['Out', amount(row.outValue, 6)],
+                ['Balance', row.nativeBalance === null ? '-' : exact(row.nativeBalance, 6)],
+                ['Transfers', integer(row.txCount)],
+                ['Direct funder', row.l1Funder ? shortAddress(row.l1Funder, 8) : 'None traced'],
+              ],
+            })
+          ),
+          legend: groupLegend(data),
+          valueLabel: 'Value moved',
+          ariaLabel: 'Bubble chart of the submitted wallets, sized by value moved',
+          emptyMessage: 'No wallets were traced.',
+        }),
     }),
     riskPanel(data.risk, { title: 'Signals across the set' }),
     panel({
@@ -224,6 +278,14 @@ function relationshipPane(data) {
   });
 
   body.append(
+    vizPanel({
+      title: 'Relationship web',
+      subtitle: 'Every submitted wallet, every link between them, drawn for its strongest relation',
+      render: (host) => renderPairGraph(host, data),
+    })
+  );
+
+  body.append(
     panel({
       title: 'Relationships',
       subtitle: `${integer(data.pairs.length)} linked pair${
@@ -235,6 +297,35 @@ function relationshipPane(data) {
   );
 
   if (data.bridges.length) {
+    body.append(
+      vizPanel({
+        title: 'Shared counterparties as bubbles',
+        subtitle: 'Area is how many of these wallets each address touched, weighted by volume',
+        render: (host) =>
+          renderBubbles(host, {
+            items: data.bridges.map((bridge) =>
+              addressBubble(bridge.address, {
+                label: `x${bridge.size}`,
+                value: bridge.volume,
+                display: amount(bridge.volume, 6),
+                color: bridge.size >= 3 ? 'var(--series-2)' : 'var(--series-1)',
+                rows: [
+                  ['Wallets it touched', integer(bridge.size)],
+                  ['Transfers', integer(bridge.txCount)],
+                  ['Wallets', bridge.wallets.map((w) => shortAddress(w.address, 6)).join(', ')],
+                ],
+              })
+            ),
+            legend: [
+              { color: 'var(--series-2)', label: 'Touched three or more of these wallets' },
+              { color: 'var(--series-1)', label: 'Touched two of them' },
+            ],
+            valueLabel: 'Combined volume',
+            ariaLabel: 'Bubble chart of addresses shared by more than one submitted wallet',
+          }),
+      })
+    );
+
     body.append(
       panel({
         title: 'Shared counterparties',
@@ -349,6 +440,48 @@ function funderPane(data) {
   }
 
   body.append(
+    vizPanel({
+      title: 'Who financed whom',
+      subtitle: 'Submitted wallets under the sources that financed them, one and two hops up',
+      render: (host) => renderFunderGraph(host, data),
+    })
+  );
+
+  body.append(
+    vizPanel({
+      title: 'Funding sources as bubbles',
+      subtitle: 'Area is the total sent to the submitted wallets - a wider spray is a bigger bubble',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.sharedFunders.length
+            ? data.sharedFunders.map((source) =>
+                addressBubble(source.address, {
+                  label: `${source.level} x${source.size}`,
+                  value: source.value,
+                  display: amount(source.value, 6),
+                  color: source.tight ? 'var(--status-warning)' : seriesColor(source.level === 'L1' ? 2 : 0),
+                  rows: [
+                    ['Wallets financed', integer(source.size)],
+                    ['Level', source.level],
+                    ['Funding window', source.spanBlocks === null ? '-' : `${integer(source.spanBlocks)} blocks`],
+                    ['First funded', blockNumber(source.firstBlock)],
+                  ],
+                })
+              )
+            : [],
+          legend: [
+            { color: 'var(--status-warning)', label: 'Financed them inside a tight block window' },
+            { color: 'var(--series-3)', label: 'Direct funder (L1) of several wallets' },
+            { color: 'var(--series-1)', label: 'Second-hop funder (L2) of several wallets' },
+          ],
+          valueLabel: 'Total sent',
+          ariaLabel: 'Bubble chart of funding sources shared by the submitted wallets',
+          emptyMessage: 'No source financed more than one of these wallets within two hops.',
+        }),
+    })
+  );
+
+  body.append(
     panel({
       title: 'Shared funding sources',
       subtitle: 'Addresses that financed more than one of the submitted wallets, at level one or two',
@@ -437,6 +570,71 @@ function funderPane(data) {
 
 function groupPane(data) {
   const body = el('div', { class: 'stack' });
+
+  const grouped = data.groups.length;
+  if (grouped) {
+    const byAddress = new Map(data.wallets.map((row) => [row.address, row]));
+    const unlinked = data.risk.isolated || [];
+    body.append(
+      vizPanel({
+        title: 'Groups as bubble clusters',
+        subtitle: 'Each cluster is one group of related wallets - area is the value that wallet moved',
+        render: (host) =>
+          renderBubbles(host, {
+            items: [
+              ...data.groups.flatMap((group) =>
+                group.wallets.map((address) => {
+                  const row = byAddress.get(address) || {};
+                  return addressBubble(address, {
+                    label: `..${address.slice(-6)}`,
+                    group: group.id,
+                    value: (row.inValue || 0) + (row.outValue || 0),
+                    display: amount((row.inValue || 0) + (row.outValue || 0), 6),
+                    color: seriesColor(group.colorIndex),
+                    rows: [
+                      ['Group', `${group.id} - ${integer(group.size)} wallets`],
+                      ['Linked wallets', integer(row.links || 0)],
+                      ['Linked by', group.types.map((type) => RELATION_LABEL[type] || type).join(', ')],
+                      ['Transfers', integer(row.txCount || 0)],
+                    ],
+                  });
+                })
+              ),
+              ...unlinked.map((address) => {
+                const row = byAddress.get(address) || {};
+                return addressBubble(address, {
+                  label: `..${address.slice(-6)}`,
+                  group: 'unlinked',
+                  value: (row.inValue || 0) + (row.outValue || 0),
+                  display: amount((row.inValue || 0) + (row.outValue || 0), 6),
+                  color: 'var(--series-other)',
+                  rows: [['Group', 'None - no link to any other submitted wallet']],
+                });
+              }),
+            ],
+            groups: [
+              ...data.groups.map((group) => ({ id: group.id, label: `${group.id} - ${group.size} wallets` })),
+              ...(unlinked.length ? [{ id: 'unlinked', label: `Unlinked - ${unlinked.length}` }] : []),
+            ],
+            legend: [
+              ...data.groups.slice(0, 3).map((group) => ({
+                color: seriesColor(group.colorIndex),
+                label: `${group.id} - ${group.size} wallets, ${group.pairCount} links`,
+              })),
+              ...(data.groups.length > 3
+                ? [{ color: 'var(--series-other)', label: `Groups past the third (${data.groups.length - 3})` }]
+                : []),
+              ...(unlinked.length
+                ? [{ color: 'var(--series-other)', label: `Unlinked (${unlinked.length})` }]
+                : []),
+            ],
+            valueLabel: 'Value moved',
+            hint: 'One cluster per group - drag a bubble out to read it, click to isolate',
+            ariaLabel: 'Bubble clusters, one per group of related wallets',
+          }),
+      })
+    );
+  }
 
   if (!data.groups.length) {
     body.append(
@@ -558,6 +756,33 @@ function walletPane(data) {
   });
 
   return el('div', { class: 'stack' }, [
+    vizPanel({
+      title: 'Wallets by balance',
+      subtitle: 'Area is the native balance held right now - colour is the group, grey is unlinked',
+      render: (host) =>
+        renderBubbles(host, {
+          items: data.wallets.map((row) =>
+            addressBubble(row.address, {
+              label: row.group || 'SOLO',
+              value: row.nativeBalance || 0,
+              display: row.nativeBalance === null ? 'Balance unavailable' : exact(row.nativeBalance, 6),
+              color: GROUP_COLOR(row),
+              rows: [
+                ['Group', row.group || 'None'],
+                ['Linked wallets', integer(row.links)],
+                ['Net flow', `${row.netFlow > 0 ? '+' : ''}${amount(row.netFlow, 6)}`],
+                ['Transfers', integer(row.txCount)],
+                ['Counterparties', integer(row.counterpartyCount)],
+                ['Hops traced', integer(row.depthReached)],
+              ],
+            })
+          ),
+          legend: groupLegend(data),
+          valueLabel: 'Native balance',
+          ariaLabel: 'Bubble chart of the submitted wallets, sized by native balance',
+          emptyMessage: 'No wallets were traced.',
+        }),
+    }),
     panel({
       title: 'Wallets in this scan',
       subtitle: 'Each submitted wallet, its group, and how much of its history was indexed',

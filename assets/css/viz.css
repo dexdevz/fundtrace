@@ -150,6 +150,17 @@
   opacity: 0.22;
 }
 
+/* Static captions inside the scene - group titles over a bubble pack. */
+.annotations .annotation {
+  fill: var(--ink-3);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-anchor: middle;
+  text-transform: uppercase;
+  pointer-events: none;
+}
+
 .edge {
   fill: none;
   stroke-linecap: round;
@@ -172,6 +183,12 @@
 .edge--counterparty,
 .edge--transfer {
   stroke: var(--series-2);
+}
+
+/* The weakest link the app draws - neutral and dotted, never a series colour. */
+.edge--weak {
+  stroke: var(--series-other);
+  stroke-dasharray: 2 5;
 }
 
 .edge--inflow {

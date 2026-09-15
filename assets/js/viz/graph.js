@@ -35,10 +35,17 @@ export function renderGraph(container, config) {
     nodeLabel = () => '',
     edgeClass = (link) => `edge edge--${link.kind || 'transfer'}`,
     edgeWidth = () => 1.4,
+    edgeOpacity = (link) => (link.kind === 'funding' ? 0.9 : 0.26),
     tooltip = () => '',
     onSelect,
     linkDistance,
     charge,
+    centerStrength,
+    // Runs once the coordinate space is known, so a caller can pin nodes or
+    // hand each one its own gravity centre before the simulation starts.
+    beforeLayout,
+    // Static captions drawn in the scene - group titles over a bubble pack.
+    annotations,
   } = config;
 
   clear(container);
@@ -75,7 +82,8 @@ export function renderGraph(container, config) {
   const scene = svgEl('g', { class: 'scene' });
   const edgeLayer = svgEl('g', { class: 'edges' });
   const nodeLayer = svgEl('g', { class: 'nodes' });
-  scene.append(edgeLayer, nodeLayer);
+  const noteLayer = svgEl('g', { class: 'annotations' });
+  scene.append(edgeLayer, noteLayer, nodeLayer);
   svg.append(scene);
 
   const controls = el('div', { class: 'viz__controls' }, [
@@ -120,6 +128,30 @@ export function renderGraph(container, config) {
   // ---- Layout ----
 
   for (const node of nodes) node.r = nodeRadius(node);
+  beforeLayout?.(nodes, { width: VIEW_W, height: VIEW_H });
+
+  // Captions follow their group's bubbles as the pack settles, so a title never
+  // drifts away from the cluster it names.
+  const captions = (annotations?.(nodes, { width: VIEW_W, height: VIEW_H }) || []).map((caption) => {
+    const text = svgEl('text', { class: 'annotation' });
+    text.textContent = caption.text;
+    noteLayer.append(text);
+    return { ...caption, el: text, x: caption.x ?? VIEW_W / 2, y: caption.y ?? VIEW_H / 2 };
+  });
+
+  function placeCaptions() {
+    for (const caption of captions) {
+      const members = caption.group ? nodes.filter((node) => node.group === caption.group) : nodes;
+      if (!members.length) {
+        caption.el.setAttribute('display', 'none');
+        continue;
+      }
+      caption.x = members.reduce((sum, node) => sum + node.x, 0) / members.length;
+      caption.y = Math.max(...members.map((node) => node.y + (node.r || 0))) + 34;
+      caption.el.setAttribute('x', caption.x);
+      caption.el.setAttribute('y', caption.y);
+    }
+  }
 
   let ticks = 0;
   // Once the reader pans or zooms, stop re-framing under them.
@@ -132,6 +164,7 @@ export function renderGraph(container, config) {
     height: VIEW_H,
     linkDistance,
     charge,
+    centerStrength,
     onTick: () => {
       draw();
       // Re-frame a few times on the way down, not only at rest: a dense graph
@@ -152,7 +185,7 @@ export function renderGraph(container, config) {
     const line = svgEl('line', {
       class: edgeClass(link),
       'stroke-width': edgeWidth(link),
-      'stroke-opacity': link.kind === 'funding' ? 0.9 : 0.26,
+      'stroke-opacity': edgeOpacity(link),
       'marker-end': link.arrow === false ? null : 'url(#arrow)',
     });
     edgeLayer.append(line);
@@ -200,6 +233,7 @@ export function renderGraph(container, config) {
   }
 
   function draw() {
+    if (captions.length) placeCaptions();
     for (const [link, line] of edgeEls) {
       line.setAttribute('x1', link.s.x);
       line.setAttribute('y1', link.s.y);
@@ -301,26 +335,35 @@ export function renderGraph(container, config) {
       maxX = Math.max(maxX, node.x + r);
       maxY = Math.max(maxY, node.y + r);
     }
+    // Captions are part of the picture: framing that crops them loses the split.
+    for (const caption of captions) {
+      minX = Math.min(minX, caption.x - 90);
+      maxX = Math.max(maxX, caption.x + 90);
+      minY = Math.min(minY, caption.y - 14);
+      maxY = Math.max(maxY, caption.y + 8);
+    }
 
-    // On narrow screens the legend is a strip across the bottom of the graph;
-    // reserve its height so bubbles never settle underneath it.
+    // The legend sits over the graph: a strip across the bottom on narrow
+    // screens, a card in the top-right otherwise. Reserve whichever it is so
+    // nothing settles underneath it.
     const rect = container.getBoundingClientRect();
-    const unitsPerPixel = rect.height ? VIEW_H / rect.height : 1;
+    const unitsPerPixelY = rect.height ? VIEW_H / rect.height : 1;
+    const unitsPerPixelX = rect.width ? VIEW_W / rect.width : 1;
     const legendNode = container.querySelector('.viz__legend');
-    const reserved =
-      legendNode && getComputedStyle(legendNode).bottom === '0px'
-        ? legendNode.getBoundingClientRect().height * unitsPerPixel
-        : 0;
+    const legendRect = legendNode?.getBoundingClientRect();
+    const bottomStrip = legendNode && getComputedStyle(legendNode).bottom === '0px';
+    const reservedH = bottomStrip && legendRect ? legendRect.height * unitsPerPixelY : 0;
+    const reservedW = !bottomStrip && legendRect ? legendRect.width * unitsPerPixelX : 0;
 
     const w = Math.max(1, maxX - minX);
     const h = Math.max(1, maxY - minY);
-    const availableW = VIEW_W - padding * 2;
-    const availableH = VIEW_H - padding * 2 - reserved;
+    const availableW = VIEW_W - padding * 2 - reservedW;
+    const availableH = VIEW_H - padding * 2 - reservedH;
     const scale = Math.max(0.22, Math.min(2.6, Math.min(availableW / w, availableH / h)));
 
     view.scale = scale;
-    view.x = VIEW_W / 2 - (minX + w / 2) * scale;
-    view.y = (VIEW_H - reserved) / 2 - (minY + h / 2) * scale;
+    view.x = (VIEW_W - reservedW) / 2 - (minX + w / 2) * scale;
+    view.y = (VIEW_H - reservedH) / 2 - (minY + h / 2) * scale;
     applyView();
   }
 

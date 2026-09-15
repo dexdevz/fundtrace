@@ -57,6 +57,11 @@ export function forceLayout({
   const alphaDecay = 0.017;
   const alphaMin = 0.008;
   const velocityDecay = 0.62;
+  // A spring stiffer than the damping can absorb oscillates instead of settling,
+  // and a few hundred warmup steps turn that into an overflow. Both guards below
+  // keep any caller's charge/gravity combination inside a stable integrator.
+  const maxPull = 0.28;
+  const maxVelocity = Math.max(width, height) / 6;
   let frame = null;
   let stopped = false;
 
@@ -103,10 +108,12 @@ export function forceLayout({
     // Gravity toward the centre keeps disconnected components on screen. It is
     // anisotropic: pulling harder vertically settles the network into the
     // frame's own wide aspect instead of a square blob that has to be shrunk.
+    // A node may name its own centre (node.cx/cy), which is how grouped bubble
+    // packs hold each group together without any edges to do it.
     for (const node of nodes) {
-      const pull = centerStrength * alpha * (node.gravity ?? 1);
-      node.vx += (cx - node.x) * pull;
-      node.vy += (cy - node.y) * pull * aspect;
+      const pull = Math.min(maxPull, centerStrength * alpha * (node.gravity ?? 1));
+      node.vx += ((node.cx ?? cx) - node.x) * pull;
+      node.vy += ((node.cy ?? cy) - node.y) * Math.min(maxPull, pull * aspect);
     }
 
     // Collision so bubbles never overlap - radius carries meaning here.
@@ -138,13 +145,26 @@ export function forceLayout({
         node.vy = 0;
         continue;
       }
-      node.vx *= velocityDecay;
-      node.vy *= velocityDecay;
+      node.vx = clamp(node.vx * velocityDecay, maxVelocity);
+      node.vy = clamp(node.vy * velocityDecay, maxVelocity);
       node.x += node.vx;
       node.y += node.vy;
+      // Nothing should ever produce a non-finite coordinate, but one would put
+      // the whole SVG into an unrecoverable state, so re-seed instead.
+      if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) {
+        node.x = cx + (Math.random() - 0.5) * width * 0.4;
+        node.y = cy + (Math.random() - 0.5) * height * 0.4;
+        node.vx = 0;
+        node.vy = 0;
+      }
     }
 
     alpha -= alpha * alphaDecay;
+  }
+
+  function clamp(value, limit) {
+    if (!Number.isFinite(value)) return 0;
+    return Math.max(-limit, Math.min(limit, value));
   }
 
   function loop() {
