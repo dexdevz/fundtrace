@@ -5,6 +5,8 @@ import { $, $$, clear, copyText, el, icon } from './dom.js';
 import { duration, integer, isValidAddress } from './format.js';
 import { tokenTabs } from './views/token.js';
 import { walletTabs } from './views/wallet.js';
+import { multiTabs } from './views/multi.js';
+import { MAX_WALLETS, createWalletInput } from './ui/walletinput.js';
 
 const MODES = {
   wallet: {
@@ -19,6 +21,21 @@ const MODES = {
       'Walking the funding chain backwards',
       'Finding wallets funded by the same source',
       'Scoring clustering and pass-through signals',
+    ],
+  },
+  multi: {
+    chip: 'WALLETS',
+    placeholder: 'Add wallets below, or paste one here and press Add wallet',
+    cta: 'Trace wallets',
+    title: 'Trace a set of wallets',
+    lead: 'Add wallets row by row, paste a whole list, or upload a CSV. FundTrace traces every one of them two levels back up its funding chain and reports how they are related to each other - shared funders, direct transfers and shared counterparties.',
+    hint: `Add at least two wallets - up to ${MAX_WALLETS} per scan.`,
+    steps: [
+      'Indexing transfers for every wallet',
+      'Walking each funding chain two levels back',
+      'Matching funders across the set',
+      'Finding direct transfers and shared counterparties',
+      'Grouping the wallets that connect',
     ],
   },
   ca: {
@@ -44,6 +61,7 @@ const state = {
   activeTab: 0,
   controller: null,
   stepTimer: null,
+  wallets: null,
 };
 
 const dom = {};
@@ -70,6 +88,8 @@ function cacheDom() {
   dom.chainPill = $('#chainPill');
   dom.chainText = $('#chainText');
   dom.explorerLink = $('#explorerLink');
+  dom.searchField = $('.searchfield');
+  dom.searchRow = $('#searchRow');
 }
 
 // ---------- Mode ----------
@@ -82,11 +102,18 @@ function setMode(mode, { preserveInput = false } = {}) {
     button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
   }
 
+  const isMulti = mode === 'multi';
   dom.chip.textContent = config.chip;
   dom.input.placeholder = config.placeholder;
   dom.goLabel.textContent = config.cta;
   dom.heroTitle.textContent = config.title;
   dom.heroLead.textContent = config.lead;
+
+  // Multi mode swaps the single-address field for the wallet list builder, so
+  // the scan button is left alone on its row and takes the full width.
+  dom.searchField.hidden = isMulti;
+  dom.searchRow.classList.toggle('searchrow--solo', isMulti);
+  state.wallets?.setVisible(isMulti);
 
   if (!preserveInput) dom.input.value = '';
   showHero();
@@ -95,6 +122,7 @@ function setMode(mode, { preserveInput = false } = {}) {
 }
 
 function syncInput() {
+  if (state.mode === 'multi') return syncWallets();
   const value = dom.input.value.trim();
   dom.clear.classList.toggle('is-visible', !!value);
   dom.go.disabled = !value;
@@ -106,6 +134,30 @@ function syncInput() {
   } else {
     setHint('Ready to scan.');
   }
+}
+
+/** CTA + hint for multi mode, driven by the wallet list rather than the field. */
+function syncWallets(summary) {
+  const list = summary || summarizeCurrentWallets();
+  const count = list.valid.length;
+  dom.go.disabled = count < 2;
+  dom.goLabel.textContent = count < 2 ? MODES.multi.cta : `Trace ${count} wallets`;
+  if (dom.hero.hidden) return;
+  if (list.invalid.length) {
+    setHint(
+      `${list.invalid.length} entr${list.invalid.length === 1 ? 'y is' : 'ies are'} not a valid EVM address - fix or remove them.`,
+      'error'
+    );
+  } else if (count < 2) {
+    setHint(MODES.multi.hint);
+  } else {
+    setHint(`Ready to trace ${count} wallets and map how they relate.`);
+  }
+}
+
+function summarizeCurrentWallets() {
+  const valid = state.wallets ? state.wallets.addresses() : [];
+  return { valid, invalid: [], duplicates: [], empty: 0 };
 }
 
 function setHint(message, tone = 'info') {
@@ -130,7 +182,11 @@ function showLoader() {
   dom.loader.hidden = false;
   document.body.classList.remove('has-result');
   dom.loaderTitle.textContent =
-    state.mode === 'wallet' ? 'Tracing wallet on Robinhood Chain' : 'Analyzing contract on Robinhood Chain';
+    state.mode === 'wallet'
+      ? 'Tracing wallet on Robinhood Chain'
+      : state.mode === 'multi'
+        ? 'Tracing wallets on Robinhood Chain'
+        : 'Analyzing contract on Robinhood Chain';
 
   let index = 0;
   dom.loaderStep.textContent = config.steps[0];
@@ -157,6 +213,7 @@ function showResult() {
 // ---------- Scan ----------
 
 async function run(addressOverride) {
+  if (state.mode === 'multi') return runMulti();
   const address = (addressOverride || dom.input.value).trim();
   if (!isValidAddress(address)) {
     setHint('That is not a valid EVM address - it needs 0x plus 40 hex characters.', 'error');
@@ -184,35 +241,83 @@ async function run(addressOverride) {
   }
 }
 
+async function runMulti() {
+  const addresses = state.wallets?.addresses() || [];
+  if (addresses.length < 2) {
+    setHint('Add at least two valid wallet addresses to trace relationships.', 'error');
+    state.wallets?.focus();
+    return;
+  }
+
+  state.controller?.abort();
+  state.controller = new AbortController();
+
+  showLoader();
+  updateHash();
+
+  try {
+    const data = await analyze({ mode: 'multi', addresses, signal: state.controller.signal });
+    state.data = data;
+    state.activeTab = 0;
+    renderResult(data);
+    showResult();
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    showHero();
+    setHint(error.message || 'The scan failed.', 'error');
+  }
+}
+
 // ---------- Result rendering ----------
 
 function renderResult(data) {
   const isToken = data.mode === 'ca';
+  const isMulti = data.mode === 'multi';
   const title = isToken
     ? `${data.meta?.name || 'Unnamed token'}${data.meta?.symbol ? ` (${data.meta.symbol})` : ''}`
-    : 'Wallet analysis';
+    : isMulti
+      ? 'Multi-wallet trace'
+      : 'Wallet analysis';
 
   dom.resultTitle.textContent = title;
 
   clear(dom.resultAddr);
-  dom.resultAddr.append(
-    el('span', { class: 'addr', text: data.address }),
-    el('button', {
-      class: 'btn btn--sm btn--ghost',
-      type: 'button',
-      title: 'Copy address',
-      html: icon('copy', 13),
-      onClick: () => copyText(data.address, 'Address copied'),
-    }),
-    el('a', {
-      class: 'btn btn--sm btn--ghost',
-      href: isToken ? tokenUrl(data.address) : addressUrl(data.address),
-      target: '_blank',
-      rel: 'noopener noreferrer',
-      title: 'Open in the block explorer',
-      html: `${icon('external', 13)} Explorer`,
-    })
-  );
+  if (isMulti) {
+    const list = data.addresses || [];
+    dom.resultAddr.append(
+      el('span', {
+        class: 'addr',
+        text: list.length > 3 ? `${list.slice(0, 3).join(', ')} +${list.length - 3} more` : list.join(', '),
+        title: list.join('\n'),
+      }),
+      el('button', {
+        class: 'btn btn--sm btn--ghost',
+        type: 'button',
+        title: 'Copy every traced address',
+        html: `${icon('copy', 13)} Copy list`,
+        onClick: () => copyText(list.join('\n'), `${list.length} addresses copied`),
+      })
+    );
+  } else {
+    dom.resultAddr.append(
+      el('span', { class: 'addr', text: data.address }),
+      el('button', {
+        class: 'btn btn--sm btn--ghost',
+        type: 'button',
+        title: 'Copy address',
+        html: icon('copy', 13),
+        onClick: () => copyText(data.address, 'Address copied'),
+      }),
+      el('a', {
+        class: 'btn btn--sm btn--ghost',
+        href: isToken ? tokenUrl(data.address) : addressUrl(data.address),
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        title: 'Open in the block explorer',
+        html: `${icon('external', 13)} Explorer`,
+      })
+    );
+  }
 
   clear(dom.resultMeta);
   // Node.append stringifies null, so filter before spreading.
@@ -220,13 +325,22 @@ function renderResult(data) {
     ...[
       el('span', { class: 'badge', text: `${integer(data.rpcCalls || 0)} RPC calls` }),
       el('span', { class: 'badge', text: duration(data.elapsedMs) }),
+      isMulti
+        ? el('span', { class: 'badge', text: `${integer(data.summary?.walletCount || 0)} wallets` })
+        : null,
+      isMulti && data.requested > (data.summary?.walletCount || 0)
+        ? el('span', {
+            class: 'badge badge--warning',
+            text: `First ${integer(data.maxWallets)} of ${integer(data.requested)} traced`,
+          })
+        : null,
       data.truncated || data.stats?.truncated
         ? el('span', { class: 'badge badge--warning', text: 'Partial history' })
         : null,
     ].filter(Boolean)
   );
 
-  const tabs = isToken ? tokenTabs(data) : walletTabs(data);
+  const tabs = isToken ? tokenTabs(data) : isMulti ? multiTabs(data) : walletTabs(data);
   renderTabs(tabs);
 }
 
@@ -289,7 +403,8 @@ function selectTab(index, tabs, panes) {
 // ---------- Deep links ----------
 
 function updateHash() {
-  const address = dom.input.value.trim();
+  // A wallet list never goes in the URL - it would not survive a paste anyway.
+  const address = state.mode === 'multi' ? '' : dom.input.value.trim();
   const next = address ? `#/${state.mode}/${address}` : `#/${state.mode}`;
   if (window.location.hash !== next) {
     history.replaceState(null, '', next);
@@ -297,7 +412,7 @@ function updateHash() {
 }
 
 function readHash() {
-  const match = window.location.hash.match(/^#\/(wallet|ca)(?:\/(0x[a-fA-F0-9]{40}))?/);
+  const match = window.location.hash.match(/^#\/(wallet|multi|ca)(?:\/(0x[a-fA-F0-9]{40}))?/);
   if (!match) return null;
   return { mode: match[1], address: match[2] || null };
 }
@@ -324,6 +439,11 @@ async function pollHealth() {
 function boot() {
   cacheDom();
 
+  state.wallets = createWalletInput({
+    onChange: (summary) => syncWallets(summary),
+    onSubmit: () => run(),
+  });
+
   for (const button of $$('.modeswitch button')) {
     button.addEventListener('click', () => setMode(button.dataset.mode));
   }
@@ -344,6 +464,13 @@ function boot() {
   });
   dom.go.addEventListener('click', () => run());
   $('#newScan').addEventListener('click', () => {
+    if (state.mode === 'multi') {
+      showHero();
+      updateHash();
+      syncInput();
+      state.wallets.focus();
+      return;
+    }
     dom.input.value = '';
     syncInput();
     showHero();
@@ -365,6 +492,10 @@ function boot() {
     if ((event.key === '/' || (event.key === 'k' && (event.metaKey || event.ctrlKey))) &&
         document.activeElement !== dom.input) {
       event.preventDefault();
+      if (state.mode === 'multi') {
+        state.wallets.focus();
+        return;
+      }
       dom.input.focus();
       dom.input.select();
     }

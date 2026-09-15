@@ -2,6 +2,7 @@ import { Deadline, Rpc, explorerUrl, keyFromEnv } from './_lib/rpc.js';
 import { isAddress, lower } from './_lib/util.js';
 import { analyzeWallet } from './_lib/wallet.js';
 import { analyzeToken } from './_lib/token.js';
+import { MAX_WALLETS, analyzeMulti } from './_lib/multi.js';
 
 // Leave headroom under the 60s function limit so we can always serialise a response.
 const BUDGET_MS = Number(process.env.SCAN_BUDGET_MS || 50000);
@@ -43,12 +44,30 @@ export default async function handler(req, res) {
       });
     }
 
-    const { mode, address, depth } = await readBody(req);
+    const { mode, address, addresses, depth } = await readBody(req);
 
-    if (!['wallet', 'ca'].includes(mode)) {
-      return res.status(400).json({ error: 'mode must be "wallet" or "ca".' });
+    if (!['wallet', 'ca', 'multi'].includes(mode)) {
+      return res.status(400).json({ error: 'mode must be "wallet", "ca" or "multi".' });
     }
-    if (!isAddress(address)) {
+
+    let targets = [];
+    if (mode === 'multi') {
+      const list = [...new Set((Array.isArray(addresses) ? addresses : []).map(lower))];
+      const invalid = list.filter((value) => !isAddress(value));
+      if (invalid.length) {
+        return res.status(400).json({
+          error: `${invalid.length} of the submitted ${
+            invalid.length === 1 ? 'entries is not a valid EVM address' : 'entries are not valid EVM addresses'
+          } (0x + 40 hex characters).`,
+        });
+      }
+      if (list.length < 2) {
+        return res
+          .status(400)
+          .json({ error: 'Multi-wallet mode needs at least two distinct wallet addresses.' });
+      }
+      targets = list.slice(0, MAX_WALLETS);
+    } else if (!isAddress(address)) {
       return res.status(400).json({ error: 'Provide a valid EVM address (0x + 40 hex characters).' });
     }
 
@@ -58,7 +77,9 @@ export default async function handler(req, res) {
     const data =
       mode === 'wallet'
         ? await analyzeWallet(rpc, target, { depth: clampDepth(depth) })
-        : await analyzeToken(rpc, target);
+        : mode === 'multi'
+          ? await analyzeMulti(rpc, targets)
+          : await analyzeToken(rpc, target);
 
     return res.status(200).json({
       ...data,

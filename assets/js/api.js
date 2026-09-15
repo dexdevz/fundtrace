@@ -25,11 +25,11 @@ export async function health() {
   }
 }
 
-export async function analyze({ mode, address, signal }) {
+export async function analyze({ mode, address, addresses, signal }) {
   const response = await fetch('/api/analyze', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ mode, address }),
+    body: JSON.stringify(mode === 'multi' ? { mode, addresses } : { mode, address }),
     signal,
   });
 

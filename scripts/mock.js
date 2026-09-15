@@ -6,6 +6,8 @@
  * real analyzers exactly - if one changes, change the other.
  */
 
+import { composeMulti } from '../api/_lib/multi.js';
+
 const HEX = '0123456789abcdef';
 
 /** Seeded PRNG so a given address always produces the same fixture. */
@@ -42,9 +44,147 @@ export function mockHealth() {
   };
 }
 
-export function mockAnalyze({ mode, address: target }) {
+export function mockAnalyze({ mode, address: target, addresses }) {
+  if (mode === 'multi') {
+    const list = [...new Set((addresses || []).map((a) => String(a).toLowerCase()))];
+    if (list.length < 2 || list.some((a) => !/^0x[a-fA-F0-9]{40}$/.test(a))) {
+      return { error: 'Multi-wallet mode needs at least two valid EVM addresses.' };
+    }
+    return mockMulti(list);
+  }
   if (!/^0x[a-fA-F0-9]{40}$/.test(target || '')) return { error: 'Invalid EVM address' };
   return mode === 'ca' ? mockToken(target) : mockWallet(target);
+}
+
+/**
+ * Multi-wallet fixture. The synthetic wallets are deliberately entangled - a
+ * shared funder, one direct transfer and a shared counterparty - and then run
+ * through the real relationship builder, so the mock cannot drift from the API.
+ */
+function mockMulti(list) {
+  const random = rng(list.join(''));
+  const sharedFunder = address(random);
+  const deepFunder = address(random);
+  const sharedCounterparty = address(random);
+
+  const wallets = list.map((self, index) => {
+    // Two out of every three wallets come off the same funder and share a
+    // counterparty; every third is wired to its own addresses so the fixture
+    // carries unlinked wallets too.
+    const lone = index % 3 === 2;
+    const l1 = lone ? address(random) : sharedFunder;
+    const l2 = lone ? address(random) : deepFunder;
+    const counterparties = [
+      {
+        address: lone ? address(random) : sharedCounterparty,
+        inValue: Number((random() * 4).toFixed(6)),
+        outValue: Number((random() * 3).toFixed(6)),
+        volume: Number((random() * 7).toFixed(6)),
+        inCount: 1,
+        outCount: 2,
+        txCount: 3,
+        firstBlock: 8_030_000 + index * 40,
+        lastBlock: 8_090_000 + index * 40,
+        firstTs: Date.now() - 86_400_000 * 12,
+        lastTs: Date.now() - 86_400_000 * 2,
+        assets: ['ETH'],
+      },
+      ...Array.from({ length: 4 }, () => ({
+        address: address(random),
+        inValue: Number((random() * 9).toFixed(6)),
+        outValue: Number((random() * 6).toFixed(6)),
+        volume: Number((random() * 15).toFixed(6)),
+        inCount: 2,
+        outCount: 1,
+        txCount: 3,
+        firstBlock: 8_040_000,
+        lastBlock: 8_120_000,
+        firstTs: Date.now() - 86_400_000 * 9,
+        lastTs: Date.now() - 86_400_000,
+        assets: ['ETH'],
+      })),
+    ];
+
+    // Wallet 0 pays wallet 1 directly.
+    if (index === 0 && list[1]) {
+      counterparties.push({
+        address: list[1],
+        inValue: 0,
+        outValue: 2.5,
+        volume: 2.5,
+        inCount: 0,
+        outCount: 1,
+        txCount: 1,
+        firstBlock: 8_051_200,
+        lastBlock: 8_051_200,
+        firstTs: Date.now() - 86_400_000 * 6,
+        lastTs: Date.now() - 86_400_000 * 6,
+        assets: ['ETH'],
+      });
+    }
+    if (index === 1) {
+      counterparties.push({
+        address: list[0],
+        inValue: 2.5,
+        outValue: 0,
+        volume: 2.5,
+        inCount: 1,
+        outCount: 0,
+        txCount: 1,
+        firstBlock: 8_051_200,
+        lastBlock: 8_051_200,
+        firstTs: Date.now() - 86_400_000 * 6,
+        lastTs: Date.now() - 86_400_000 * 6,
+        assets: ['ETH'],
+      });
+    }
+
+    return {
+      address: self,
+      partial: false,
+      counterparties,
+      funders: [
+        {
+          depth: 1,
+          address: l1,
+          value: Number((0.5 + random() * 3).toFixed(6)),
+          asset: 'ETH',
+          block: 8_010_000 + index * 37,
+          hash: hash(random),
+          ts: Date.now() - 86_400_000 * 30,
+        },
+        {
+          depth: 2,
+          address: l2,
+          value: Number((4 + random() * 30).toFixed(6)),
+          asset: 'ETH',
+          block: 8_000_400,
+          hash: hash(random),
+          ts: Date.now() - 86_400_000 * 45,
+        },
+      ],
+      summary: {
+        nativeBalance: Number((random() * 14).toFixed(6)),
+        inValue: Number((random() * 120).toFixed(6)),
+        outValue: Number((random() * 110).toFixed(6)),
+        netFlow: Number((random() * 10 - 5).toFixed(6)),
+        txCount: 20 + Math.floor(random() * 90),
+        counterpartyCount: counterparties.length,
+        firstBlock: 8_010_000 + index * 37,
+        lastBlock: 8_130_000,
+        firstTs: Date.now() - 86_400_000 * 30,
+        lastTs: Date.now() - 86_400_000,
+      },
+    };
+  });
+
+  return {
+    ...composeMulti(wallets, { requested: list.length }),
+    explorer: 'https://robinhoodchain.blockscout.com',
+    elapsedMs: 1200 + Math.floor(random() * 2500),
+    rpcCalls: list.length * 6,
+    rpcErrors: 0,
+  };
 }
 
 function timeline(random, buckets = 40, startBlock = 8_000_000) {

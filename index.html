@@ -52,10 +52,11 @@
       <section class="console" aria-label="Scan controls">
         <div class="modeswitch" role="group" aria-label="Scan mode">
           <button type="button" data-mode="wallet" aria-pressed="true">Trace wallet</button>
+          <button type="button" data-mode="multi" aria-pressed="false">Trace multiple</button>
           <button type="button" data-mode="ca" aria-pressed="false">Scan contract</button>
         </div>
 
-        <div class="searchrow">
+        <div class="searchrow" id="searchRow">
           <div class="searchfield">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
               <circle cx="11" cy="11" r="7" />
@@ -89,6 +90,58 @@
             <span id="goLabel">Trace wallet</span>
           </button>
         </div>
+
+        <div class="walletbox" id="walletBox" hidden>
+          <div class="walletbox__head">
+            <div>
+              <h2>Wallets to trace</h2>
+              <p id="walletCount">No wallets added yet - add at least two.</p>
+            </div>
+            <div class="walletbox__headactions">
+              <button class="btn btn--sm btn--ghost" id="walletClear" type="button">Clear all</button>
+            </div>
+          </div>
+
+          <div class="walletbox__rows" id="walletRows" role="list"></div>
+
+          <div class="walletbox__actions">
+            <button class="btn btn--sm" id="walletAddRow" type="button">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              Add wallet
+            </button>
+            <button class="btn btn--sm" id="walletCsvButton" type="button">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 16V4" />
+                <path d="m7 9 5-5 5 5" />
+                <path d="M5 20h14" />
+              </svg>
+              Upload CSV
+            </button>
+            <input class="visually-hidden" id="walletCsv" type="file" accept=".csv,.txt,text/csv,text/plain" />
+            <span class="walletbox__hint" id="walletLimit"></span>
+          </div>
+
+          <div class="walletbox__bulk">
+            <label class="visually-hidden" for="walletBulk">Paste multiple wallet addresses</label>
+            <textarea
+              id="walletBulk"
+              rows="3"
+              spellcheck="false"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              placeholder="Paste wallets here - one per line, or comma separated&#10;0xabc...,0xdef...&#10;0x123..."
+            ></textarea>
+            <div class="walletbox__bulkrow">
+              <button class="btn btn--sm" id="walletBulkAdd" type="button">Add pasted wallets</button>
+              <span class="walletbox__hint" id="walletBulkHint">
+                Newlines, commas, semicolons and tabs all work. Anything that is not an address is ignored.
+              </span>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="panel hero" id="hero">
@@ -106,6 +159,14 @@
             <p>
               Walks up to four hops back from the wallet to the deepest source it can prove, with
               the amount, block and transaction for every hop.
+            </p>
+          </article>
+          <article class="feature">
+            <h3>Multi-wallet relationships</h3>
+            <p>
+              Add wallets row by row, paste a list or upload a CSV. Every wallet is traced two
+              levels back, then linked to the others by shared funder, direct transfer or shared
+              counterparty.
             </p>
           </article>
           <article class="feature">

@@ -9,7 +9,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { classifyLegs, rollup, valueTrader } from '../api/_lib/trades.js';
+import { buildRelations, composeMulti } from '../api/_lib/multi.js';
 import { gini, hhi, histogram, isBurn, pct, round } from '../api/_lib/util.js';
+import {
+  mergeWallets,
+  parseWalletCsv,
+  parseWalletList,
+  summarizeWallets,
+} from '../assets/js/walletlist.js';
 
 const TOKEN = '0xtoken000000000000000000000000000000token';
 const WALLET = '0xwallet00000000000000000000000000000wallet';
@@ -261,4 +268,219 @@ test('histogram buckets by block and splits direction', () => {
   assert.equal(buckets[0].inValue, 5);
   assert.equal(buckets[3].outValue, 3);
   assert.deepEqual(histogram([], 4), [], 'no events means no chart');
+});
+
+// ---------- Multi-wallet relationships ----------
+
+const A = '0xaaaa000000000000000000000000000000000001';
+const B = '0xbbbb000000000000000000000000000000000002';
+const C = '0xcccc000000000000000000000000000000000003';
+const FUNDER = '0xf000000000000000000000000000000000000001';
+const DEEP = '0xf000000000000000000000000000000000000002';
+const EXCHANGE = '0xe000000000000000000000000000000000000001';
+
+const cp = (address, extra = {}) => ({
+  address,
+  inValue: 0,
+  outValue: 0,
+  inCount: 0,
+  outCount: 0,
+  volume: 0,
+  txCount: 1,
+  firstBlock: 100,
+  lastBlock: 100,
+  assets: ['ETH'],
+  ...extra,
+});
+
+const wallet = (address, { funders = [], counterparties = [] } = {}) => ({
+  address,
+  partial: false,
+  counterparties,
+  funders,
+  summary: {
+    nativeBalance: 0,
+    inValue: 0,
+    outValue: 0,
+    netFlow: 0,
+    txCount: counterparties.length,
+    counterpartyCount: counterparties.length,
+    firstBlock: 100,
+    lastBlock: 100,
+    firstTs: null,
+    lastTs: null,
+  },
+});
+
+const funder = (address, depth, block) => ({
+  depth,
+  address,
+  value: 1,
+  asset: 'ETH',
+  block,
+  hash: `0xhash${depth}`,
+  ts: null,
+});
+
+test('a direct transfer between two submitted wallets is a relationship', () => {
+  const { pairs } = buildRelations([
+    wallet(A, { counterparties: [cp(B, { outValue: 3, volume: 3, outCount: 1 })] }),
+    wallet(B, { counterparties: [cp(A, { inValue: 3, volume: 3, inCount: 1 })] }),
+  ]);
+
+  assert.equal(pairs.length, 1);
+  const direct = pairs[0].relations.find((r) => r.type === 'direct');
+  assert.equal(direct.aToB, 3, 'the A-side outflow is the A to B amount');
+  assert.equal(direct.bToA, 0);
+});
+
+test('one submitted wallet funding another is reported as a funder link', () => {
+  const { pairs } = buildRelations([
+    wallet(A, { counterparties: [] }),
+    wallet(B, { funders: [funder(A, 1, 500)] }),
+  ]);
+
+  const relation = pairs[0].relations.find((r) => r.type === 'funder');
+  assert.equal(relation.funder, A);
+  assert.equal(relation.funded, B);
+  assert.equal(relation.depth, 1);
+  assert.equal(pairs[0].strength, 95, 'a direct funder is the strongest link there is');
+});
+
+test('a shared funder links wallets and reports the funding window', () => {
+  const { pairs, sharedFunders } = buildRelations([
+    wallet(A, { funders: [funder(FUNDER, 1, 1000)] }),
+    wallet(B, { funders: [funder(FUNDER, 1, 1120)] }),
+  ]);
+
+  const relation = pairs[0].relations.find((r) => r.type === 'shared-funder');
+  assert.equal(relation.source, FUNDER);
+  assert.equal(relation.spanBlocks, 120);
+  assert.ok(relation.tight, '120 blocks apart is inside the tight window');
+  assert.equal(sharedFunders.length, 1);
+  assert.equal(sharedFunders[0].size, 2);
+});
+
+test('a shared funder reached at different depths keeps the shallowest pairing', () => {
+  const { pairs } = buildRelations([
+    wallet(A, { funders: [funder(FUNDER, 1, 1000), funder(DEEP, 2, 900)] }),
+    wallet(B, { funders: [funder(DEEP, 1, 950), funder(FUNDER, 2, 800)] }),
+  ]);
+
+  const shared = pairs[0].relations.filter((r) => r.type === 'shared-funder');
+  assert.equal(shared.length, 2, 'one relation per shared source, not per depth pair');
+  for (const relation of shared) {
+    assert.equal(relation.aDepth + relation.bDepth, 3, 'the shallowest match wins');
+  }
+});
+
+test('shared counterparties exclude the wallets themselves and their funders', () => {
+  const { pairs, bridges } = buildRelations([
+    wallet(A, {
+      funders: [funder(FUNDER, 1, 1000)],
+      counterparties: [cp(EXCHANGE, { volume: 4 }), cp(FUNDER, { volume: 9 }), cp(B, { volume: 1 })],
+    }),
+    wallet(B, {
+      funders: [funder(FUNDER, 1, 1000)],
+      counterparties: [cp(EXCHANGE, { volume: 6 }), cp(FUNDER, { volume: 8 }), cp(A, { volume: 1 })],
+    }),
+  ]);
+
+  const shared = pairs[0].relations.find((r) => r.type === 'shared-counterparty');
+  assert.deepEqual(shared.addresses, [EXCHANGE], 'the funder is already reported as a shared funder');
+  assert.deepEqual(
+    bridges.map((b) => b.address),
+    [EXCHANGE],
+    'a seed wallet is never its own bridge'
+  );
+});
+
+test('unrelated wallets produce no pair, no group and no shared funder', () => {
+  const { pairs, groups, sharedFunders, bridges } = buildRelations([
+    wallet(A, { funders: [funder(FUNDER, 1, 10)], counterparties: [cp(EXCHANGE)] }),
+    wallet(B, { funders: [funder(DEEP, 1, 20)], counterparties: [cp(C)] }),
+  ]);
+
+  assert.deepEqual(pairs, []);
+  assert.deepEqual(groups, []);
+  assert.deepEqual(sharedFunders, []);
+  assert.deepEqual(bridges, []);
+});
+
+test('groups are the connected components of the relationship graph', () => {
+  const D = '0xdddd000000000000000000000000000000000004';
+  const { groups } = buildRelations([
+    wallet(A, { funders: [funder(FUNDER, 1, 10)] }),
+    wallet(B, { funders: [funder(FUNDER, 1, 20)] }),
+    // C is linked to B only, so A, B and C are one component.
+    wallet(C, { counterparties: [cp(B, { outValue: 1, volume: 1, outCount: 1 })] }),
+    wallet(D, { funders: [funder(DEEP, 1, 30)] }),
+  ]);
+
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].size, 3);
+  assert.ok(!groups[0].wallets.includes(D), 'an unlinked wallet is not grouped');
+});
+
+test('composeMulti rolls the set up and flags a single spraying source', () => {
+  const data = composeMulti([
+    wallet(A, { funders: [funder(FUNDER, 1, 1000)] }),
+    wallet(B, { funders: [funder(FUNDER, 1, 1010)] }),
+    wallet(C, { funders: [funder(FUNDER, 1, 1020)] }),
+    wallet('0xdddd000000000000000000000000000000000004', { funders: [funder(FUNDER, 1, 1030)] }),
+  ]);
+
+  assert.equal(data.mode, 'multi');
+  assert.equal(data.summary.walletCount, 4);
+  assert.equal(data.summary.linkedCount, 4);
+  assert.equal(data.summary.pairCount, 6, 'every pair of four wallets shares the source');
+  assert.equal(data.summary.tightestWindow, 30);
+  assert.ok(data.risk.flags.some((flag) => flag.id === 'one-source'));
+  assert.ok(data.risk.flags.some((flag) => flag.id === 'time-cluster'));
+  assert.ok(data.risk.score >= 50, 'a source spraying four wallets in 30 blocks scores loudly');
+  assert.equal(data.wallets[0].l1Funder, FUNDER);
+  assert.ok(data.graph.nodes.some((node) => node.id === FUNDER && node.kind === 'funder'));
+});
+
+// ---------- Wallet list input ----------
+
+test('a pasted list parses across newlines, commas and quotes', () => {
+  const parsed = parseWalletList(`${A},\n "${B}" ;\t${C}\nnot-an-address`);
+  assert.deepEqual(parsed.addresses, [A, B, C]);
+  assert.deepEqual(parsed.invalid, ['not-an-address']);
+});
+
+test('parsing lowercases, de-duplicates and keeps input order', () => {
+  const parsed = parseWalletList(`${B.toUpperCase().replace('0X', '0x')}\n${A}\n${B}`);
+  assert.deepEqual(parsed.addresses, [B, A]);
+  assert.equal(parsed.duplicates, 1);
+});
+
+test('a CSV is scanned in every column, headers and labels ignored', () => {
+  const csv = `label,wallet,note\nteam,${A},primary\nbot,${B},secondary\n`;
+  const parsed = parseWalletCsv(csv);
+  assert.deepEqual(parsed.addresses, [A, B]);
+  assert.ok(parsed.skipped > 0, 'non-address cells are counted, not reported as errors');
+});
+
+test('a transaction hash is never truncated into an address', () => {
+  const txHash = `0x${'a'.repeat(64)}`;
+  assert.deepEqual(parseWalletList(txHash).addresses, []);
+  assert.deepEqual(parseWalletCsv(`hash\n${txHash}\n${A}`).addresses, [A]);
+});
+
+test('merging respects the wallet cap and reports what it dropped', () => {
+  const merged = mergeWallets([A], [A, B, C], { limit: 2 });
+  assert.deepEqual(merged.list, [A, B]);
+  assert.equal(merged.added, 1);
+  assert.equal(merged.duplicates, 1);
+  assert.equal(merged.dropped, 1);
+});
+
+test('the row summary separates valid, invalid and duplicate entries', () => {
+  const summary = summarizeWallets([A, '', 'oops', B, A.toUpperCase().replace('0X', '0x')]);
+  assert.deepEqual(summary.valid, [A, B]);
+  assert.deepEqual(summary.invalid, ['oops']);
+  assert.equal(summary.duplicates.length, 1);
+  assert.equal(summary.empty, 1);
 });

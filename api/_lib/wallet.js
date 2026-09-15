@@ -23,7 +23,7 @@ const TOKENS = ['erc20'];
 const MAX_DEPTH = 4;
 
 /** First non-null external credit into an address - i.e. who funded it. */
-async function firstFunding(rpc, address) {
+export async function firstFunding(rpc, address) {
   const result = await rpc.soft('alchemy_getAssetTransfers', [
     {
       fromBlock: '0x0',
@@ -45,7 +45,7 @@ async function firstFunding(rpc, address) {
  * Walk backwards up the funding graph until we hit a wallet with no traceable
  * external credit, a repeat (cycle), or the depth/time budget.
  */
-async function traceFundingChain(rpc, address, maxDepth = MAX_DEPTH) {
+export async function traceFundingChain(rpc, address, maxDepth = MAX_DEPTH) {
   const chain = [];
   const seen = new Set([lower(address)]);
   let cursor = lower(address);

@@ -144,6 +144,17 @@
   transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
 }
 
+/* The attribute alone cannot beat display:flex, and multi mode hides the field. */
+.searchfield[hidden] {
+  display: none;
+}
+
+/* With the field gone the scan button owns the row rather than floating in it. */
+.searchrow--solo .btn {
+  flex: 1;
+  justify-content: center;
+}
+
 .searchfield:focus-within {
   border-color: var(--line-strong);
   box-shadow: 0 0 0 4px rgba(76, 201, 240, 0.12);
@@ -378,6 +389,20 @@
   margin-top: var(--gap-3);
 }
 
+/* Evidence cells: a few short lines stacked inside one table cell. */
+.stackmini {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.stackmini > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: var(--step--1);
+}
+
 .split {
   display: grid;
   gap: var(--gap-3);
@@ -452,5 +477,213 @@
 
   body.has-result {
     padding-bottom: 72px;
+  }
+}
+
+/* ---------- Multi-wallet input ---------- */
+
+.walletbox {
+  margin-top: var(--gap-3);
+  padding: var(--gap-3) var(--gap-3) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+}
+
+.walletbox__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.walletbox__head h2 {
+  font-size: var(--step-0);
+  letter-spacing: -0.01em;
+}
+
+.walletbox__head p {
+  margin-top: 0.1rem;
+  color: var(--ink-3);
+  font-size: var(--step--1);
+}
+
+.walletbox__headactions {
+  margin-left: auto;
+  display: flex;
+  gap: var(--gap-1);
+}
+
+.walletbox__rows {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: var(--gap-3);
+}
+
+.walletrow {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.55rem 0 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+
+.walletrow:focus-within {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 3px rgba(76, 201, 240, 0.1);
+}
+
+.walletrow[data-state="invalid"] {
+  border-color: color-mix(in oklab, var(--status-critical) 55%, transparent);
+}
+
+.walletrow[data-state="duplicate"] {
+  border-color: color-mix(in oklab, var(--status-warning) 55%, transparent);
+}
+
+.walletrow__index {
+  flex: none;
+  min-width: 1.4rem;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: var(--step--1);
+}
+
+.walletrow input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  padding: 0.55rem 0;
+  font-family: var(--mono);
+  font-size: var(--step--1);
+  outline: none;
+}
+
+.walletrow input::placeholder {
+  color: var(--ink-3);
+  font-family: var(--font);
+}
+
+.walletrow__status {
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--step--1);
+  white-space: nowrap;
+}
+
+.walletrow[data-state="invalid"] .walletrow__status {
+  color: var(--status-critical);
+}
+
+.walletrow[data-state="duplicate"] .walletrow__status {
+  color: var(--status-warning);
+}
+
+.walletrow[data-state="valid"] .walletrow__status {
+  color: var(--status-good);
+}
+
+.walletrow__remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.walletrow__remove:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.walletbox__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  margin-top: var(--gap-3);
+}
+
+.walletbox__hint {
+  color: var(--ink-3);
+  font-size: var(--step--1);
+}
+
+.walletbox__bulk {
+  margin-top: var(--gap-3);
+  padding-top: var(--gap-3);
+  border-top: 1px solid var(--line);
+}
+
+.walletbox__bulk textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 74px;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: var(--step--1);
+  line-height: 1.5;
+  outline: none;
+}
+
+.walletbox__bulk textarea:focus {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 3px rgba(76, 201, 240, 0.1);
+}
+
+.walletbox__bulk textarea::placeholder {
+  color: var(--ink-3);
+  font-family: var(--font);
+}
+
+.walletbox__bulkrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+  margin-top: var(--gap-2);
+}
+
+.walletbox.is-dropping {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px rgba(76, 201, 240, 0.12);
+}
+
+@media (max-width: 760px) {
+  .walletbox__headactions {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .walletbox__actions .btn {
+    flex: 1;
+    justify-content: center;
+  }
+
+  /* Give the address every pixel: a valid row already says so in its border. */
+  .walletrow[data-state="valid"] .walletrow__status {
+    display: none;
+  }
+
+  .walletrow[data-state="valid"] {
+    border-color: color-mix(in oklab, var(--status-good) 40%, transparent);
+  }
+
+  .walletrow input {
+    font-size: 0.7rem;
   }
 }

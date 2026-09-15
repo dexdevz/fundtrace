@@ -1,7 +1,8 @@
 # FundTrace
 
 On-chain forensics for Robinhood Chain. Trace where a wallet's money came from,
-or map a token's holders as a bubblemap coloured by who funded them.
+trace a whole set of wallets and how they relate to each other, or map a token's
+holders as a bubblemap coloured by who funded them.
 
 Zero build step, zero runtime dependencies: a static frontend of ES modules plus
 two Vercel serverless functions that read indexed chain data through Alchemy.
@@ -18,6 +19,37 @@ two Vercel serverless functions that read indexed chain data through Alchemy.
 | Linked Wallets | Sibling wallets financed by the same L1 and L2 source, with the funding amount and block for each |
 | Counterparties | Every address exchanged with, ranked by volume: received, sent, net, tx count, first/last seen |
 | Tokens | Per-token position: received, sent, net held, transfer count, distinct counterparties |
+
+**Multi-wallet mode** — add wallets row by row, paste a list (newline, comma,
+semicolon or tab separated) or upload a CSV. Every wallet is traced two levels
+back up its funding chain, then the wallets are related to each other:
+
+| Tab | Contents |
+| --- | --- |
+| Overview | Wallets traced, linked vs unlinked, relationship and group counts, shared funders, tightest funding window, combined balance and flow, set-wide signals |
+| Relationships | Every linked pair with what connects them, the evidence behind it (amounts, blocks, funding tx, shared addresses) and a 0–100 strength, plus the shared-counterparty ledger |
+| Funders | Sources that financed more than one of the wallets, which wallets each financed and the block window they were financed in, plus the L1/L2 funding chain per wallet |
+| Groups | Connected sets of related wallets — what links them, the funding sources involved, and the wallets nothing connected |
+| Network | Force-directed graph: submitted wallets in the middle, funders one and two hops up, shared counterparties on the outside |
+| Wallets | Per wallet: group, link count, balance, in/out/net, transfers, counterparties, hops traced, first seen and last activity |
+
+Four relationship types are reported, all of them two-levels-deep statements
+about indexed transfers:
+
+| Relation | Meaning | Strength |
+| --- | --- | --- |
+| Funded it | One submitted wallet is in another's funding chain, one or two hops up | 95 / 78 |
+| Direct transfer | The two wallets moved native or token value to each other | 90 |
+| Shared funder | Both trace back to the same address, at level one or two | 85 / 62 / 48 |
+| Shared counterparty | Both transacted with the same third address | 22–55 |
+
+The last one is the weakest signal in the app and is labelled as such: a common
+exchange, router or bridge looks exactly like a common operator. Funders already
+reported as shared are never double-counted as shared counterparties.
+
+Groups are the connected components of that relationship graph, so a wallet
+linked only to one other still lands in the same group as everything that wallet
+touches.
 
 **Contract mode** — paste a token contract:
 
@@ -99,6 +131,7 @@ local `.env` copied from `.env.example`.
 | `NATIVE_PRICE_TOKEN` | No | WETH | Token whose price stands in for native ETH |
 | `NATIVE_SYMBOL` | No | `ETH` | Label for the native asset |
 | `SCAN_BUDGET_MS` | No | `50000` | Wall-clock budget for one scan. Keep it under the function `maxDuration` (60s) so partial results still serialise |
+| `MULTI_MAX_WALLETS` | No | `25` | Wallets traced per multi-wallet scan. Anything past the cap is dropped and the UI says so |
 
 `GET /api/health` reports whether the key is configured and the chain is
 reachable, without ever echoing the key back.
@@ -122,8 +155,9 @@ Serves the same app against real chain data.
 npm test
 ```
 
-Runs the unit tests over swap-leg classification, PNL valuation and the
-concentration metrics - the logic that is easiest to get quietly wrong.
+Runs the unit tests over swap-leg classification, PNL valuation, the
+concentration metrics, the multi-wallet relationship builder and the wallet-list
+parsing - the logic that is easiest to get quietly wrong.
 
 The dev server is plain Node with no dependencies; `vercel dev` also works if
 you prefer to exercise the real Vercel runtime.
@@ -153,14 +187,19 @@ assets/js/
   viz/bubblemap.js         Token bubblemap
   viz/flow.js              Start-to-end fund-flow tracer (layered layout)
   viz/trace.js             Funding trace graph
+  viz/relations.js         Multi-wallet relationship graph
   viz/timeline.js          Diverging activity histogram
   views/wallet.js          Wallet tabs
+  views/multi.js           Multi-wallet tabs
   views/token.js           Contract tabs
+  ui/walletinput.js        Row-by-row, paste and CSV wallet list builder
+  walletlist.js            Address list/CSV parsing (pure, unit tested)
 api/
-  analyze.js               POST { mode, address } -> analysis
+  analyze.js               POST { mode, address | addresses } -> analysis
   health.js                GET  -> chain/key readiness
   _lib/rpc.js              Alchemy client: retries, concurrency, time budget
   _lib/wallet.js           Wallet analyzer
+  _lib/multi.js            Multi-wallet analyzer and relationship builder
   _lib/token.js            Token analyzer
   _lib/trades.js           Swap-leg classification and PNL valuation
   _lib/prices.js           DexScreener price resolution
@@ -190,6 +229,10 @@ cluster id as a direct label, so identity never depends on colour alone.
 - Funding traces follow the *first* external credit at each hop. That is the
   usual origin, but a wallet funded from several sources has more ancestry than
   one chain can show.
+- Multi-wallet scans trace two levels back per wallet, so a shared ancestor
+  three or more hops up is not reported. Wallets the scan could not reach before
+  its time budget ran out are marked **not traced** rather than counted as
+  unlinked.
 - PNL covers the ranked traders, not every wallet that ever touched the token,
   and the fund-flow graph shows the largest of those plus their largest exits.
   The PNL tab carries the full exit list.
