@@ -518,6 +518,28 @@
   display: grid;
   gap: 0.4rem;
   margin-top: var(--gap-3);
+  /* A 50-wallet list would otherwise push the whole result off the screen. The
+     height deliberately cuts a row in half, so it reads as a list that scrolls
+     rather than as the whole list. */
+  max-height: 17.6rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  /* Edge shadows painted on the local background: they appear only while there
+     is more list in that direction, and need no script to track scrolling. */
+  background:
+    radial-gradient(farthest-side at 50% 0, rgba(0, 0, 0, 0.55), transparent) top / 100% 10px no-repeat,
+    radial-gradient(farthest-side at 50% 100%, rgba(0, 0, 0, 0.55), transparent) bottom / 100% 10px no-repeat;
+  background-attachment: scroll, scroll;
+}
+
+.walletbox__rows::-webkit-scrollbar {
+  width: 8px;
+}
+
+.walletbox__rows::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--surface-3);
 }
 
 .walletrow {

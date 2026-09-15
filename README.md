@@ -21,8 +21,9 @@ two Vercel serverless functions that read indexed chain data through Alchemy.
 | Tokens | Per-token position: received, sent, net held, transfer count, distinct counterparties, as bubbles sized by transfer count |
 
 **Multi-wallet mode** — add wallets row by row, paste a list (newline, comma,
-semicolon or tab separated) or upload a CSV. Every wallet is traced two levels
-back up its funding chain, then the wallets are related to each other:
+semicolon or tab separated) or upload a CSV, up to 50 per scan. Every wallet is
+traced two levels back up its funding chain, then the wallets are related to
+each other:
 
 | Tab | Contents |
 | --- | --- |
@@ -138,7 +139,7 @@ local `.env` copied from `.env.example`.
 | `NATIVE_PRICE_TOKEN` | No | WETH | Token whose price stands in for native ETH |
 | `NATIVE_SYMBOL` | No | `ETH` | Label for the native asset |
 | `SCAN_BUDGET_MS` | No | `50000` | Wall-clock budget for one scan. Keep it under the function `maxDuration` (60s) so partial results still serialise |
-| `MULTI_MAX_WALLETS` | No | `25` | Wallets traced per multi-wallet scan. Anything past the cap is dropped and the UI says so |
+| `MULTI_MAX_WALLETS` | No | `50` | Wallets traced per multi-wallet scan. Anything past the cap is dropped and the UI says so |
 
 `GET /api/health` reports whether the key is configured and the chain is
 reachable, without ever echoing the key back.
@@ -243,6 +244,10 @@ and a bubble that cannot be priced is grey rather than a coloured zero.
   three or more hops up is not reported. Wallets the scan could not reach before
   its time budget ran out are marked **not traced** rather than counted as
   unlinked.
+- One scan has one time budget however many wallets it carries, so a set of more
+  than 25 indexes one page of transfers per wallet instead of two. That is a
+  shallower read of every wallet rather than a deep read of the first few and
+  nothing after them, and the **Partial history** badge says when it applies.
 - PNL covers the ranked traders, not every wallet that ever touched the token,
   and the fund-flow graph shows the largest of those plus their largest exits.
   The PNL tab carries the full exit list.

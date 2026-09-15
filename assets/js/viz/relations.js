@@ -101,6 +101,9 @@ function tooltipHtml(node) {
     </dl>`;
 }
 
+/** Above this the web stops being readable, so only the strongest links draw. */
+const MAX_EDGES = 240;
+
 const RELATION_EDGE = {
   funder: { class: 'edge edge--funding edge--flowing', width: 2.6, arrow: true },
   direct: { class: 'edge edge--outflow', width: 2.4, arrow: true },
@@ -127,13 +130,19 @@ export function renderPairGraph(container, data, { onSelect } = {}) {
     value: wallet.inValue,
     r: 10 + Math.sqrt((wallet.links || 0) / maxLinks) * 16,
     // An unlinked wallet has no spring holding it in, so without extra gravity
-    // it drifts off and the whole web has to zoom out to keep it in frame.
-    gravity: wallet.links ? 1 : 3,
+    // it drifts off and the whole web has to zoom out to keep it in frame. In a
+    // wide set there are enough of them to swallow the picture, so they are held
+    // tighter still - they ring the cluster, they do not set the scale.
+    gravity: wallet.links ? 1 : data.wallets.length > 20 ? 7 : 3,
   }));
 
   // One edge per pair, drawn for its strongest relation; the rest ride the
-  // tooltip rather than stacking invisible lines on top of each other.
-  const links = data.pairs.map((pair) => {
+  // tooltip rather than stacking invisible lines on top of each other. A wide
+  // set can relate every wallet to every other, and a complete graph is a
+  // hairball, so only the strongest links are drawn and the hint says so.
+  const ranked = [...data.pairs].sort((a, b) => b.strength - a.strength);
+  const shown = ranked.slice(0, MAX_EDGES);
+  const links = shown.map((pair) => {
     const relation = pair.relations.find((r) => r.type === pair.primary) || pair.relations[0];
     const source =
       pair.primary === 'funder'
@@ -164,15 +173,22 @@ export function renderPairGraph(container, data, { onSelect } = {}) {
     nodes,
     links,
     legend,
-    hint: 'Bubble area is how many of the other wallets it is linked to - click one to isolate its links',
+    hint:
+      shown.length < ranked.length
+        ? `Showing the ${shown.length} strongest of ${ranked.length} links - every one is in the table below`
+        : 'Bubble area is how many of the other wallets it is linked to - click one to isolate its links',
     ariaLabel: 'Relationship web between the submitted wallets',
-    linkDistance: 130,
+    // A bigger set needs a little more room between linked wallets, but not
+    // more repulsion: that only throws the unlinked ones wider and the frame
+    // has to zoom out around them.
+    linkDistance: 130 + Math.min(70, nodes.length * 1.6),
     charge: -700,
     centerStrength: 0.05,
     nodeRadius: (node) => node.r,
     nodeFill: (node) => `color-mix(in oklab, ${colorOf(node)} 24%, var(--surface-1))`,
     nodeStroke: colorOf,
-    nodeLabel: (node) => node.label || '',
+    // In a crowded web only the bigger bubbles have room for a label.
+    nodeLabel: (node) => (nodes.length <= 20 || node.r >= 16 ? node.label || '' : ''),
     edgeClass: (link) => RELATION_EDGE[link.kind]?.class || 'edge edge--weak',
     edgeWidth: (link) => RELATION_EDGE[link.kind]?.width || 1.2,
     // Every edge here is a finding, so none of them fades into the background.

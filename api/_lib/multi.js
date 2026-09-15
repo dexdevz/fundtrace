@@ -21,7 +21,9 @@ import { hexToEth, isBurn, lower, normalizeTransfer, riskBand, riskScore, round 
 
 const CATEGORIES = ['external', 'erc20'];
 
-export const MAX_WALLETS = Number(process.env.MULTI_MAX_WALLETS || 25);
+export const MAX_WALLETS = Number(process.env.MULTI_MAX_WALLETS || 50);
+/** Past this many wallets a scan indexes one page each, so all of them fit. */
+const WIDE_SET = 25;
 const FUND_DEPTH = 2;
 const TIGHT_WINDOW_BLOCKS = 200;
 const BRIDGE_LIMIT = 60;
@@ -41,7 +43,7 @@ const STRENGTH = {
 // ---------- Fetching ----------
 
 /** Everything one wallet contributes to the relationship graph. */
-async function loadWallet(rpc, address) {
+async function loadWallet(rpc, address, { pages = 2, cap = 800 } = {}) {
   const self = lower(address);
 
   // Out of budget: report the wallet as untraced rather than as a wallet with
@@ -58,8 +60,8 @@ async function loadWallet(rpc, address) {
   }
 
   const [inbound, outbound, balanceHex] = await Promise.all([
-    assetTransfers(rpc, { toAddress: self, category: CATEGORIES }, { maxPages: 2, cap: 800 }),
-    assetTransfers(rpc, { fromAddress: self, category: CATEGORIES }, { maxPages: 2, cap: 800 }),
+    assetTransfers(rpc, { toAddress: self, category: CATEGORIES }, { maxPages: pages, cap }),
+    assetTransfers(rpc, { fromAddress: self, category: CATEGORIES }, { maxPages: pages, cap }),
     rpc.soft('eth_getBalance', [self, 'latest']),
   ]);
 
@@ -657,7 +659,14 @@ function buildRisk({ wallets, pairs, sharedFunders, groups, bridges }) {
 
 export async function analyzeMulti(rpc, addresses, { depth = FUND_DEPTH } = {}) {
   const seeds = [...new Set(addresses.map(lower))].slice(0, MAX_WALLETS);
-  const loaded = await pool(seeds, 4, (address) => loadWallet(rpc, address));
+
+  // One scan has one time budget however many wallets it carries. A wide set
+  // therefore indexes one page per wallet instead of two: a shallower read of
+  // every wallet beats a deep read of the first thirty and nothing after them.
+  const wide = seeds.length > WIDE_SET;
+  const paging = wide ? { pages: 1, cap: 400 } : { pages: 2, cap: 800 };
+
+  const loaded = await pool(seeds, 6, (address) => loadWallet(rpc, address, paging));
   const wallets = loaded.filter(Boolean);
 
   return {

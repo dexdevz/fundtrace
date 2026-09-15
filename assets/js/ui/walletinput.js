@@ -17,7 +17,7 @@ import {
   summarizeWallets,
 } from '../walletlist.js';
 
-export const MAX_WALLETS = 25;
+export const MAX_WALLETS = 50;
 const MIN_ROWS = 3;
 
 export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
