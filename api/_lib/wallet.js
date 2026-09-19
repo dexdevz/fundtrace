@@ -334,6 +334,9 @@ export async function analyzeWallet(rpc, address, { depth = MAX_DEPTH } = {}) {
     lastBlock: blocks.length ? Math.max(...blocks) : null,
     firstTs: all.find((t) => t.ts)?.ts || null,
     lastTs: [...all].reverse().find((t) => t.ts)?.ts || null,
+    // Indexed transfers are read oldest first, so the first one really is the
+    // first - unlike Solana, where age can only ever be a lower bound.
+    firstTsExact: !truncated,
     chainHead: blockHex ? hexToNumber(blockHex) : null,
     counterpartyConcentration: gini(counterparties.map((c) => c.volume)),
   };
@@ -408,6 +411,8 @@ export async function analyzeWallet(rpc, address, { depth = MAX_DEPTH } = {}) {
 
   return {
     mode: 'wallet',
+    chain: rpc.chain.id,
+    family: 'evm',
     address: self,
     scannedAt: Date.now(),
     truncated,

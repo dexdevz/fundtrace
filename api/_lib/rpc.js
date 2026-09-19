@@ -1,11 +1,14 @@
 /**
- * Alchemy JSON-RPC client for Robinhood Chain.
+ * Alchemy JSON-RPC client.
  *
  * Everything the analyzers do is fanned out through here so retries, request
  * concurrency and the serverless time budget are enforced in exactly one place.
+ * The client is chain-aware: it holds the chain it was built for, so a caller
+ * never has to thread the RPC host and the analyzers can branch on family.
  */
 
-const DEFAULT_RPC = 'https://robinhood-mainnet.g.alchemy.com/v2/';
+import { DEFAULT_CHAIN, explorerFor, getChain, rpcUrlFor } from './chains.js';
+
 const ZERO = '0x0000000000000000000000000000000000000000';
 
 export const ZERO_ADDRESS = ZERO;
@@ -20,16 +23,13 @@ export function keyFromEnv() {
   );
 }
 
-export function rpcBase() {
-  const custom = process.env.ALCHEMY_RPC_URL || process.env.RPC_URL;
-  if (!custom) return DEFAULT_RPC;
-  return custom.endsWith('/') ? custom : custom + '/';
+export function rpcBase(chainId = DEFAULT_CHAIN) {
+  // The key is appended by rpcUrlFor; this is only ever used for host display.
+  return rpcUrlFor(getChain(chainId), '');
 }
 
-export function explorerUrl() {
-  return (
-    process.env.EXPLORER_URL || 'https://robinhoodchain.blockscout.com'
-  ).replace(/\/$/, '');
+export function explorerUrl(chainId = DEFAULT_CHAIN) {
+  return explorerFor(getChain(chainId));
 }
 
 /** Wall-clock budget so a slow chain degrades into partial results, not a 504. */
@@ -46,9 +46,11 @@ export class Deadline {
 }
 
 export class Rpc {
-  constructor(key, deadline, { concurrency = 8 } = {}) {
+  constructor(key, deadline, { concurrency = 8, chain = DEFAULT_CHAIN } = {}) {
     this.key = key;
-    this.url = rpcBase() + key;
+    this.chain = typeof chain === 'string' ? getChain(chain) : chain;
+    this.family = this.chain.family;
+    this.url = rpcUrlFor(this.chain, key);
     this.deadline = deadline || new Deadline(50_000);
     this.concurrency = concurrency;
     this.calls = 0;

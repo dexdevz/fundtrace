@@ -7,8 +7,11 @@
  */
 
 import { composeMulti } from '../api/_lib/multi.js';
+import { explorerFor, explorerPaths, getChain, publicChains } from '../api/_lib/chains.js';
+import { newTraceId } from '../api/_lib/trace.js';
 
 const HEX = '0123456789abcdef';
+const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
 /** Seeded PRNG so a given address always produces the same fixture. */
 function rng(seed) {
@@ -32,28 +35,110 @@ function hash(random) {
   return out;
 }
 
-export function mockHealth() {
+export function mockHealth(chainId = 'robinhood') {
+  const chain = getChain(chainId);
+  const svm = chain.family === 'svm';
   return {
     ok: true,
     configured: true,
-    blockHeight: 8_412_337,
-    chainId: 42161,
+    chain: chain.id,
+    chainLabel: chain.label,
+    family: chain.family,
+    nativeSymbol: chain.nativeSymbol,
+    blockHeight: svm ? 296_412_337 : 8_412_337,
+    blockLabel: svm ? 'slot' : 'block',
+    chainId: svm ? null : 42161,
     latencyMs: 42,
-    rpcHost: 'robinhood-mainnet.g.alchemy.com',
-    explorer: 'https://robinhoodchain.blockscout.com',
+    rpcHost: `${chain.slug}.g.alchemy.com`,
+    explorer: explorerFor(chain),
+    explorerPaths: explorerPaths(chain),
+    chains: publicChains(),
+    history: { enabled: true },
   };
 }
 
-export function mockAnalyze({ mode, address: target, addresses }) {
-  if (mode === 'multi') {
-    const list = [...new Set((addresses || []).map((a) => String(a).toLowerCase()))];
-    if (list.length < 2 || list.some((a) => !/^0x[a-fA-F0-9]{40}$/.test(a))) {
-      return { error: 'Multi-wallet mode needs at least two valid EVM addresses.' };
-    }
-    return mockMulti(list);
+/**
+ * In-memory scan history for `--mock`, so the trace id and the history drawer
+ * can be developed without a Postgres. It is deliberately not persistent.
+ */
+const memory = [];
+
+export function rememberScan(payload) {
+  memory.unshift({
+    trace_id: payload.traceId,
+    mode: payload.mode,
+    chain: payload.chain,
+    family: payload.family,
+    address: payload.mode === 'multi' ? null : payload.address,
+    wallet_count: payload.mode === 'multi' ? payload.summary?.walletCount : 1,
+    group_count: payload.mode === 'multi' ? payload.summary?.groupCount : null,
+    pair_count: payload.mode === 'multi' ? payload.summary?.pairCount : null,
+    risk_score: payload.risk?.score ?? null,
+    risk_band: payload.risk?.band ?? null,
+    truncated: !!payload.truncated,
+    created_at: new Date().toISOString(),
+    payload,
+  });
+  memory.length = Math.min(memory.length, 40);
+}
+
+export function mockScanList({ chain, address, limit } = {}) {
+  return memory
+    .filter((row) => (chain ? row.chain === chain : true))
+    .filter((row) =>
+      address
+        ? row.address === address ||
+          (row.payload.wallets || []).some((wallet) => wallet.address === address)
+        : true
+    )
+    .slice(0, Math.max(1, Math.min(100, Number(limit) || 20)))
+    .map(({ payload, ...summary }) => summary);
+}
+
+export function mockScanGet(traceId) {
+  const row = memory.find((entry) => entry.trace_id === traceId);
+  return row ? { ...row.payload, storedAt: row.created_at } : null;
+}
+
+/** Solana fixtures need base58 keys, not hex. */
+function solAddress(random) {
+  let out = '';
+  for (let i = 0; i < 44; i++) out += BASE58[Math.floor(random() * BASE58.length)];
+  return out;
+}
+
+export function mockAnalyze({ mode, address: target, addresses, chain: chainId = 'robinhood' }) {
+  const chain = getChain(chainId);
+  const svm = chain.family === 'svm';
+  const valid = (value) =>
+    svm ? /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value || '') : /^0x[a-fA-F0-9]{40}$/.test(value || '');
+  const normalize = (value) => (svm ? String(value || '').trim() : String(value || '').toLowerCase());
+
+  if (mode === 'ca' && svm) {
+    return { error: 'Contract mode reads an ERC-20 ledger, which Solana does not have.' };
   }
-  if (!/^0x[a-fA-F0-9]{40}$/.test(target || '')) return { error: 'Invalid EVM address' };
-  return mode === 'ca' ? mockToken(target) : mockWallet(target);
+
+  const stamp = (payload) => ({
+    ...payload,
+    chain: chain.id,
+    chainLabel: chain.label,
+    family: chain.family,
+    nativeSymbol: chain.nativeSymbol,
+    traceId: newTraceId(),
+    explorer: explorerFor(chain),
+    explorerPaths: explorerPaths(chain),
+    elapsedMs: payload.elapsedMs || 1500,
+  });
+
+  if (mode === 'multi') {
+    const list = [...new Set((addresses || []).map(normalize))];
+    if (list.length < 2 || list.some((a) => !valid(a))) {
+      return { error: `Multi-wallet mode needs at least two valid ${svm ? 'Solana' : 'EVM'} addresses.` };
+    }
+    return stamp(mockMulti(list, chain));
+  }
+  if (!valid(normalize(target))) return { error: `Invalid ${svm ? 'Solana' : 'EVM'} address` };
+  return stamp(mode === 'ca' ? mockToken(normalize(target)) : mockWallet(normalize(target), chain));
 }
 
 /**
@@ -61,22 +146,23 @@ export function mockAnalyze({ mode, address: target, addresses }) {
  * shared funder, one direct transfer and a shared counterparty - and then run
  * through the real relationship builder, so the mock cannot drift from the API.
  */
-function mockMulti(list) {
+function mockMulti(list, chain = getChain('robinhood')) {
   const random = rng(list.join(''));
-  const sharedFunder = address(random);
-  const deepFunder = address(random);
-  const sharedCounterparty = address(random);
+  const make = chain.family === 'svm' ? () => solAddress(random) : () => address(random);
+  const sharedFunder = make();
+  const deepFunder = make();
+  const sharedCounterparty = make();
 
   const wallets = list.map((self, index) => {
     // Two out of every three wallets come off the same funder and share a
     // counterparty; every third is wired to its own addresses so the fixture
     // carries unlinked wallets too.
     const lone = index % 3 === 2;
-    const l1 = lone ? address(random) : sharedFunder;
-    const l2 = lone ? address(random) : deepFunder;
+    const l1 = lone ? make() : sharedFunder;
+    const l2 = lone ? make() : deepFunder;
     const counterparties = [
       {
-        address: lone ? address(random) : sharedCounterparty,
+        address: lone ? make() : sharedCounterparty,
         inValue: Number((random() * 4).toFixed(6)),
         outValue: Number((random() * 3).toFixed(6)),
         volume: Number((random() * 7).toFixed(6)),
@@ -90,7 +176,7 @@ function mockMulti(list) {
         assets: ['ETH'],
       },
       ...Array.from({ length: 4 }, () => ({
-        address: address(random),
+        address: make(),
         inValue: Number((random() * 9).toFixed(6)),
         outValue: Number((random() * 6).toFixed(6)),
         volume: Number((random() * 15).toFixed(6)),
@@ -172,8 +258,11 @@ function mockMulti(list) {
         counterpartyCount: counterparties.length,
         firstBlock: 8_010_000 + index * 37,
         lastBlock: 8_130_000,
-        firstTs: Date.now() - 86_400_000 * 30,
+        // A spread of ages: a set where every wallet is the same age is itself
+        // a finding, so the fixture must be able to show both.
+        firstTs: Date.now() - 86_400_000 * (index % 3 === 2 ? 420 + index * 9 : 30 + index),
         lastTs: Date.now() - 86_400_000,
+        firstTsExact: chain.family !== 'svm',
       },
     };
   });
@@ -203,17 +292,20 @@ function timeline(random, buckets = 40, startBlock = 8_000_000) {
   return out;
 }
 
-function mockWallet(target) {
+function mockWallet(target, chainCfg = getChain('robinhood')) {
   const random = rng(target);
-  const chainAddrs = [address(random), address(random), address(random)];
+  const make = chainCfg.family === 'svm' ? () => solAddress(random) : () => address(random);
+  const chainAddrs = [make(), make(), make()];
 
+  const svm = chainCfg.family === 'svm';
+  const baseBlock = svm ? 296_000_000 : 8_010_000;
   const chain = chainAddrs.map((funder, index) => ({
     depth: index + 1,
     wallet: index === 0 ? target : chainAddrs[index - 1],
     funder,
     value: Number((0.6 + random() * 4).toFixed(6)),
-    asset: 'ETH',
-    block: 8_010_000 + index * 1731,
+    asset: chainCfg.nativeSymbol,
+    block: baseBlock + index * 1731,
     hash: hash(random),
     ts: Date.now() - (index + 1) * 86_400_000 * 6,
   }));
@@ -238,8 +330,8 @@ function mockWallet(target) {
       inCount: Math.floor(random() * 9),
       outCount: Math.floor(random() * 7),
       txCount: Math.floor(random() * 14) + 1,
-      firstBlock: 8_020_000 + Math.floor(random() * 40_000),
-      lastBlock: 8_090_000 + Math.floor(random() * 40_000),
+      firstBlock: baseBlock + 10_000 + Math.floor(random() * 40_000),
+      lastBlock: baseBlock + 80_000 + Math.floor(random() * 40_000),
       firstTs: Date.now() - 86_400_000 * 20,
       lastTs: Date.now() - 86_400_000 * 2,
       assets: ['ETH'],
@@ -253,10 +345,10 @@ function mockWallet(target) {
       from: inbound ? address(random) : target,
       to: inbound ? target : address(random),
       value: Number((random() * 9).toFixed(6)),
-      asset: random() > 0.7 ? 'HOOD' : 'ETH',
-      category: random() > 0.7 ? 'erc20' : 'external',
-      contract: random() > 0.7 ? address(random) : '',
-      block: 8_020_000 + Math.floor(random() * 120_000),
+      asset: random() > 0.7 ? (svm ? 'BONK' : 'HOOD') : chainCfg.nativeSymbol,
+      category: random() > 0.7 ? (svm ? 'spl' : 'erc20') : svm ? 'native' : 'external',
+      contract: random() > 0.7 ? make() : '',
+      block: baseBlock + 10_000 + Math.floor(random() * 120_000),
       hash: hash(random),
       ts: Date.now() - Math.floor(random() * 86_400_000 * 40),
       direction: inbound ? 'in' : 'out',
@@ -267,15 +359,15 @@ function mockWallet(target) {
     const inValue = Number((random() * 900_000).toFixed(2));
     const outValue = Number((random() * 600_000).toFixed(2));
     return {
-      contract: address(random),
+      contract: make(),
       symbol: ['HOOD', 'PEPE', 'WIF', 'BONK', 'MOG', 'TURBO'][Math.floor(random() * 6)],
       inValue,
       outValue,
       balance: Number((inValue - outValue).toFixed(2)),
       txCount: Math.floor(random() * 40) + 1,
       counterparties: Math.floor(random() * 12) + 1,
-      firstBlock: 8_030_000 + Math.floor(random() * 60_000),
-      lastBlock: 8_110_000 + Math.floor(random() * 30_000),
+      firstBlock: baseBlock + 20_000 + Math.floor(random() * 60_000),
+      lastBlock: baseBlock + 100_000 + Math.floor(random() * 30_000),
     };
   });
 
@@ -313,8 +405,9 @@ function mockWallet(target) {
     mode: 'wallet',
     address: target,
     scannedAt: Date.now(),
-    truncated: false,
+    truncated: svm,
     summary: {
+      firstTsExact: !svm,
       nativeBalance: 12.482913,
       inValue: 184.2213,
       outValue: 171.7391,

@@ -2,8 +2,12 @@
 
 import { el } from '../dom.js';
 import {
+  age,
+  ageTitle,
   amount,
   blockNumber,
+  blockWord,
+  tokenWord,
   exact,
   integer,
   percent,
@@ -75,17 +79,19 @@ export function walletTabs(data) {
 function overviewPane(data) {
   const s = data.summary;
   const f = data.funding.firstFunding;
+  const family = data.family || 'evm';
+  const native = data.nativeSymbol || 'ETH';
 
   const stack = el('div', { class: 'stack' }, [
     panel({
       title: 'Wallet at a glance',
-      subtitle: `Indexed through block ${blockNumber(s.lastBlock)}${
+      subtitle: `Indexed through ${blockWord(family)} ${blockNumber(s.lastBlock)}${
         s.chainHead ? ` - chain head ${blockNumber(s.chainHead)}` : ''
       }`,
       body: tiles([
         {
           label: 'Native balance',
-          value: s.nativeBalance === null ? '-' : exact(s.nativeBalance, 6),
+          value: s.nativeBalance === null ? '-' : `${exact(s.nativeBalance, 6)} ${native}`,
           sub: 'On-chain balance right now',
         },
         {
@@ -119,7 +125,13 @@ function overviewPane(data) {
         {
           label: 'Tokens touched',
           value: integer(s.tokenCount),
-          sub: 'Distinct ERC-20 contracts',
+          sub: `Distinct ${tokenWord(family)}`,
+        },
+        {
+          label: 'Wallet age',
+          value: age(s.firstTs, { exact: s.firstTsExact !== false }),
+          sub: s.firstTs ? `First seen ${timestamp(s.firstTs)}` : 'No first activity found',
+          help: ageTitle(s.firstTs, s.firstTsExact !== false),
         },
         {
           label: 'First activity',
@@ -133,7 +145,7 @@ function overviewPane(data) {
       subtitle: 'The first external credit into this wallet, and where that money came from',
       body: f
         ? tiles([
-            { label: 'First funded with', value: `${amount(f.value, 6)} ${f.asset || 'ETH'}` },
+            { label: 'First funded with', value: `${amount(f.value, 6)} ${f.asset || native}` },
             {
               label: 'Direct funder (L1)',
               value: `<span class="addr">${shortAddress(f.from, 8)}</span>`,
@@ -192,9 +204,9 @@ function overviewPane(data) {
     riskPanel(data.risk, { title: 'Signals' }),
     panel({
       title: 'Activity over time',
-      subtitle: 'Native and token value moved, bucketed by block range',
+      subtitle: `Native and token value moved, bucketed by ${blockWord(family)} range`,
       flush: true,
-      body: renderTimeline(data.timeline, { label: 'Per block bucket' }),
+      body: renderTimeline(data.timeline, { label: `Per ${blockWord(family)} bucket` }),
     }),
   ]);
 

@@ -1,8 +1,8 @@
 /** App controller: mode, search, routing, loading states and tab rendering. */
 
-import { addressUrl, analyze, health, tokenUrl } from './api.js';
+import { addressUrl, analyze, health, replayScan, scanHistory, tokenUrl } from './api.js';
 import { $, $$, clear, copyText, el, icon } from './dom.js';
-import { duration, integer, isValidAddress } from './format.js';
+import { addressHint, duration, integer, isValidAddress, relativeTime } from './format.js';
 import { tokenTabs } from './views/token.js';
 import { walletTabs } from './views/wallet.js';
 import { multiTabs } from './views/multi.js';
@@ -57,12 +57,29 @@ const MODES = {
 
 const state = {
   mode: 'wallet',
+  chain: 'robinhood',
+  chains: [],
+  family: 'evm',
+  historyEnabled: false,
   data: null,
   activeTab: 0,
   controller: null,
   stepTimer: null,
   wallets: null,
 };
+
+/** The chain the picker is on, or a safe stand-in before /api/health answers. */
+function chainInfo() {
+  return (
+    state.chains.find((chain) => chain.id === state.chain) || {
+      id: state.chain,
+      label: state.chain,
+      family: state.family,
+      modes: ['wallet', 'multi', 'ca'],
+      nativeSymbol: 'ETH',
+    }
+  );
+}
 
 const dom = {};
 
@@ -90,6 +107,53 @@ function cacheDom() {
   dom.explorerLink = $('#explorerLink');
   dom.searchField = $('.searchfield');
   dom.searchRow = $('#searchRow');
+  dom.chainSelect = $('#chainSelect');
+  dom.historyToggle = $('#historyToggle');
+  dom.historyBox = $('#historyBox');
+  dom.historyList = $('#historyList');
+  dom.historyHint = $('#historyHint');
+}
+
+// ---------- Chain ----------
+
+function renderChains() {
+  clear(dom.chainSelect);
+  for (const chain of state.chains) {
+    dom.chainSelect.append(
+      el('option', { value: chain.id, selected: chain.id === state.chain || null, text: chain.label })
+    );
+  }
+}
+
+/**
+ * Hide the modes this chain cannot serve, and move the reader out of one they
+ * are already in. Runs on every chain change and again when the chain list
+ * arrives, so a deep link to a Solana scan never shows a contract tab.
+ */
+function applyChainModes() {
+  const allowed = chainInfo().modes || ['wallet', 'multi', 'ca'];
+  for (const button of $$('.modeswitch button')) {
+    button.hidden = !allowed.includes(button.dataset.mode);
+  }
+  if (!allowed.includes(state.mode)) {
+    setMode('wallet');
+    return false;
+  }
+  return true;
+}
+
+function setChain(chainId, { rerun = false } = {}) {
+  state.chain = chainId;
+  const chain = chainInfo();
+  state.family = chain.family || 'evm';
+  state.wallets?.setFamily(state.family);
+
+  if (!applyChainModes()) return;
+
+  setMode(state.mode, { preserveInput: true });
+  pollHealth();
+  if (state.historyEnabled) loadHistory();
+  if (rerun && !dom.result.hidden) run();
 }
 
 // ---------- Mode ----------
@@ -103,8 +167,12 @@ function setMode(mode, { preserveInput = false } = {}) {
   }
 
   const isMulti = mode === 'multi';
+  const chain = chainInfo();
   dom.chip.textContent = config.chip;
-  dom.input.placeholder = config.placeholder;
+  dom.input.placeholder =
+    state.family === 'svm'
+      ? config.placeholder.replace('(0x...)', '(base58)').replace('0x...', 'base58 address')
+      : config.placeholder;
   dom.goLabel.textContent = config.cta;
   dom.heroTitle.textContent = config.title;
   dom.heroLead.textContent = config.lead;
@@ -129,10 +197,10 @@ function syncInput() {
   if (dom.hero.hidden) return;
   if (!value) {
     setHint(MODES[state.mode].hint);
-  } else if (!isValidAddress(value)) {
-    setHint('That is not a valid EVM address - it needs 0x plus 40 hex characters.', 'error');
+  } else if (!isValidAddress(value, state.family)) {
+    setHint(addressHint(state.family), 'error');
   } else {
-    setHint('Ready to scan.');
+    setHint(`Ready to scan on ${chainInfo().label}.`);
   }
 }
 
@@ -215,8 +283,8 @@ function showResult() {
 async function run(addressOverride) {
   if (state.mode === 'multi') return runMulti();
   const address = (addressOverride || dom.input.value).trim();
-  if (!isValidAddress(address)) {
-    setHint('That is not a valid EVM address - it needs 0x plus 40 hex characters.', 'error');
+  if (!isValidAddress(address, state.family)) {
+    setHint(addressHint(state.family), 'error');
     dom.input.focus();
     return;
   }
@@ -229,7 +297,12 @@ async function run(addressOverride) {
   updateHash();
 
   try {
-    const data = await analyze({ mode: state.mode, address, signal: state.controller.signal });
+    const data = await analyze({
+      mode: state.mode,
+      address,
+      chain: state.chain,
+      signal: state.controller.signal,
+    });
     state.data = data;
     state.activeTab = 0;
     renderResult(data);
@@ -256,15 +329,94 @@ async function runMulti() {
   updateHash();
 
   try {
-    const data = await analyze({ mode: 'multi', addresses, signal: state.controller.signal });
+    const data = await analyze({
+      mode: 'multi',
+      addresses,
+      chain: state.chain,
+      signal: state.controller.signal,
+    });
     state.data = data;
     state.activeTab = 0;
     renderResult(data);
     showResult();
+    if (data.history?.persisted) loadHistory();
   } catch (error) {
     if (error.name === 'AbortError') return;
     showHero();
     setHint(error.message || 'The scan failed.', 'error');
+  }
+}
+
+// ---------- Scan history ----------
+
+async function loadHistory() {
+  const body = await scanHistory({ limit: 12, chain: state.chain });
+  state.historyEnabled = body.enabled !== false;
+  dom.historyToggle.hidden = !state.historyEnabled;
+  if (!state.historyEnabled) return;
+
+  clear(dom.historyList);
+  const scans = body.scans || [];
+  if (!scans.length) {
+    dom.historyList.append(
+      el('p', {
+        class: 'walletbox__hint',
+        text: body.error
+          ? `History is configured but unavailable: ${body.error}`
+          : `No scans stored for ${chainInfo().label} yet.`,
+      })
+    );
+    return;
+  }
+
+  for (const scan of scans) {
+    const label =
+      scan.mode === 'multi'
+        ? `${integer(scan.wallet_count || 0)} wallets - ${integer(scan.group_count || 0)} group${
+            scan.group_count === 1 ? '' : 's'
+          }`
+        : scan.mode === 'ca'
+          ? `Contract ${shorten(scan.address)}`
+          : `Wallet ${shorten(scan.address)}`;
+
+    dom.historyList.append(
+      el('button', { class: 'historyrow', type: 'button', onClick: () => openTrace(scan.trace_id) }, [
+        el('span', { class: 'badge', text: scan.mode.toUpperCase() }),
+        el('span', { text: label }),
+        scan.risk_band && scan.risk_band !== 'clean'
+          ? el('span', { class: `badge badge--${scan.risk_band === 'high' ? 'critical' : 'warning'}`, text: scan.risk_band })
+          : null,
+        el('span', { class: 'historyrow__trace', text: scan.trace_id }),
+        el('span', { class: 'historyrow__when', text: relativeTime(new Date(scan.created_at).getTime()) }),
+      ])
+    );
+  }
+}
+
+function shorten(address) {
+  if (!address) return '-';
+  return `${address.slice(0, 8)}...${address.slice(-4)}`;
+}
+
+/** Replay a stored scan: no chain work, the payload is served exactly as it was. */
+async function openTrace(traceId) {
+  showLoader();
+  try {
+    const data = await replayScan(traceId);
+    if (data.chain && data.chain !== state.chain) {
+      state.chain = data.chain;
+      state.family = data.family || 'evm';
+      renderChains();
+    }
+    state.mode = data.mode;
+    state.data = data;
+    state.activeTab = 0;
+    renderResult(data);
+    showResult();
+    history.replaceState(null, '', `#/t/${traceId}`);
+  } catch (error) {
+    showHero();
+    setHint(error.message || 'That scan could not be replayed.', 'error');
   }
 }
 
@@ -323,6 +475,13 @@ function renderResult(data) {
   // Node.append stringifies null, so filter before spreading.
   dom.resultMeta.append(
     ...[
+      data.chainLabel || data.chain
+        ? el('span', { class: 'badge badge--s1', text: data.chainLabel || data.chain })
+        : null,
+      data.traceId ? tracePill(data) : null,
+      data.storedAt
+        ? el('span', { class: 'badge', text: `Replayed from ${relativeTime(new Date(data.storedAt).getTime())}` })
+        : null,
       el('span', { class: 'badge', text: `${integer(data.rpcCalls || 0)} RPC calls` }),
       el('span', { class: 'badge', text: duration(data.elapsedMs) }),
       isMulti
@@ -342,6 +501,32 @@ function renderResult(data) {
 
   const tabs = isToken ? tokenTabs(data) : isMulti ? multiTabs(data) : walletTabs(data);
   renderTabs(tabs);
+}
+
+/**
+ * The trace id, and whether it is stored. A dashed pill means the scan ran but
+ * no history is configured, so the id lives only in this session and the logs.
+ */
+function tracePill(data) {
+  const stored = data.history?.persisted || !!data.storedAt;
+  const pill = el('span', {
+    class: 'tracepill',
+    'data-stored': String(stored),
+    title: stored
+      ? 'Stored - this trace id replays the scan exactly as it was served'
+      : 'Not stored: scan history is not configured for this deployment, so this id is only in the response and the logs',
+  }, [data.traceId]);
+  pill.append(
+    el('button', {
+      class: 'btn btn--sm btn--ghost',
+      type: 'button',
+      style: 'padding:.05rem .25rem;border-color:transparent',
+      title: 'Copy the trace id',
+      html: icon('copy', 11),
+      onClick: () => copyText(data.traceId, 'Trace id copied'),
+    })
+  );
+  return pill;
 }
 
 function renderTabs(tabs) {
@@ -405,31 +590,59 @@ function selectTab(index, tabs, panes) {
 function updateHash() {
   // A wallet list never goes in the URL - it would not survive a paste anyway.
   const address = state.mode === 'multi' ? '' : dom.input.value.trim();
-  const next = address ? `#/${state.mode}/${address}` : `#/${state.mode}`;
+  const base = `#/${state.chain}/${state.mode}`;
+  const next = address ? `${base}/${address}` : base;
   if (window.location.hash !== next) {
     history.replaceState(null, '', next);
   }
 }
 
+/**
+ * Two routes: a trace id replays a stored scan, and chain/mode/address opens a
+ * fresh one. The chain segment is optional so older links still work.
+ */
 function readHash() {
-  const match = window.location.hash.match(/^#\/(wallet|multi|ca)(?:\/(0x[a-fA-F0-9]{40}))?/);
+  const hash = window.location.hash;
+
+  const trace = hash.match(/^#\/t\/(ft_[0-9a-z]+_[0-9a-f]+)/);
+  if (trace) return { trace: trace[1] };
+
+  const match = hash.match(/^#\/(?:([a-z]+)\/)?(wallet|multi|ca)(?:\/([1-9A-HJ-NP-Za-km-z0-9x]{32,44}))?/);
   if (!match) return null;
-  return { mode: match[1], address: match[2] || null };
+  return { chain: match[1] || null, mode: match[2], address: match[3] || null };
 }
 
 // ---------- Chain status ----------
 
 async function pollHealth() {
-  const status = await health();
+  const status = await health(state.chain);
+
+  // The chain list is served, not hardcoded, so adding a chain server-side puts
+  // it in the picker without shipping new frontend code.
+  if (status.chains?.length) {
+    const changed = status.chains.length !== state.chains.length;
+    state.chains = status.chains;
+    if (changed || !dom.chainSelect.options.length) renderChains();
+    state.family = chainInfo().family || state.family;
+    state.wallets?.setFamily(state.family);
+    applyChainModes();
+  }
+
+  if (status.history) {
+    state.historyEnabled = !!status.history.enabled;
+    dom.historyToggle.hidden = !state.historyEnabled;
+  }
+
+  const label = status.chainLabel || chainInfo().label;
   if (status.ok) {
     dom.chainPill.dataset.state = 'up';
-    dom.chainText.textContent = `Robinhood Mainnet - block ${integer(status.blockHeight)}`;
+    dom.chainText.textContent = `${label} - ${status.blockLabel || 'block'} ${integer(status.blockHeight)}`;
   } else if (status.configured === false) {
     dom.chainPill.dataset.state = 'down';
     dom.chainText.textContent = 'API key not configured';
   } else {
     dom.chainPill.dataset.state = 'down';
-    dom.chainText.textContent = 'Chain unreachable';
+    dom.chainText.textContent = `${label} unreachable`;
   }
   if (status.explorer) dom.explorerLink.href = status.explorer;
 }
@@ -442,6 +655,17 @@ function boot() {
   state.wallets = createWalletInput({
     onChange: (summary) => syncWallets(summary),
     onSubmit: () => run(),
+    family: state.family,
+  });
+
+  dom.chainSelect.addEventListener('change', () => setChain(dom.chainSelect.value));
+
+  dom.historyToggle.addEventListener('click', () => {
+    dom.historyBox.hidden = !dom.historyBox.hidden;
+    if (!dom.historyBox.hidden) loadHistory();
+  });
+  $('#historyClose').addEventListener('click', () => {
+    dom.historyBox.hidden = true;
   });
 
   for (const button of $$('.modeswitch button')) {
@@ -502,15 +726,48 @@ function boot() {
     if (event.key === 'Escape' && document.activeElement === dom.input) dom.input.blur();
   });
 
-  const route = readHash();
-  setMode(route?.mode || 'wallet');
-  if (route?.address) {
-    dom.input.value = route.address;
-    syncInput();
-    run(route.address);
-  }
+  // A hash typed, pasted or reached with the back button must load that scan.
+  // Our own updateHash uses replaceState, which fires nothing, so this only
+  // ever runs for navigation the reader drove.
+  window.addEventListener('hashchange', () => {
+    const next = readHash();
+    if (!next) return;
 
-  pollHealth();
+    if (next.trace) {
+      if (state.data?.traceId !== next.trace) openTrace(next.trace);
+      return;
+    }
+    if (next.chain && next.chain !== state.chain) {
+      state.chain = next.chain;
+      state.family = chainInfo().family || state.family;
+      state.wallets?.setFamily(state.family);
+      renderChains();
+      pollHealth();
+    }
+    if (next.mode && next.mode !== state.mode) setMode(next.mode, { preserveInput: true });
+    if (next.address && next.address !== dom.input.value.trim()) {
+      dom.input.value = next.address;
+      syncInput();
+      run(next.address);
+    }
+  });
+
+  const route = readHash();
+  if (route?.chain) state.chain = route.chain;
+  setMode(route?.mode || 'wallet');
+  renderChains();
+
+  // Health resolves the chain list; only then is it safe to validate an address
+  // from the URL against the right shape, so the first scan waits for it.
+  pollHealth().then(() => {
+    if (route?.trace) return openTrace(route.trace);
+    if (route?.address) {
+      dom.input.value = route.address;
+      syncInput();
+      run(route.address);
+    }
+    if (state.historyEnabled) loadHistory();
+  });
   setInterval(pollHealth, 60_000);
 }
 

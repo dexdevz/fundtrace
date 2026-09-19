@@ -13,13 +13,14 @@ const DEX_BASE = 'https://api.dexscreener.com/tokens/v1';
 const BATCH_SIZE = 30; // DexScreener's documented per-request address cap
 const WETH = '0x0bd7d308f8e1639fab988df18a8011f41eacad73';
 
-export function priceConfig() {
+export function priceConfig(chain = null) {
   return {
     enabled: (process.env.PRICE_SOURCE || 'dexscreener').toLowerCase() !== 'none',
-    chain: process.env.DEXSCREENER_CHAIN || 'robinhood',
+    // DexScreener's slug follows the scanned chain unless an operator pins it.
+    chain: process.env.DEXSCREENER_CHAIN || chain?.dexscreener || 'robinhood',
     // The chain's gas token is ETH; its wrapped form carries the tradeable price.
     nativeToken: lower(process.env.NATIVE_PRICE_TOKEN || WETH),
-    nativeSymbol: process.env.NATIVE_SYMBOL || 'ETH',
+    nativeSymbol: process.env.NATIVE_SYMBOL || chain?.nativeSymbol || 'ETH',
   };
 }
 
@@ -55,8 +56,8 @@ async function fetchBatch(chain, addresses, deadline) {
  * A token can trade in several pools; the deepest one is the least
  * manipulable, so liquidity decides which quote wins.
  */
-export async function resolvePrices(addresses, deadline) {
-  const config = priceConfig();
+export async function resolvePrices(addresses, deadline, chain = null) {
+  const config = priceConfig(chain);
   const prices = new Map();
   // Every pool address we see, so the analyzers can tell a market from a wallet.
   const pools = new Set();

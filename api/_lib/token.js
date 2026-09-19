@@ -825,7 +825,7 @@ export async function analyzeToken(rpc, contract) {
     for (const asset of legs.assets) if (asset) assetsToPrice.add(asset);
   }
 
-  const pricing = await resolvePrices([...assetsToPrice], rpc.deadline);
+  const pricing = await resolvePrices([...assetsToPrice], rpc.deadline, rpc.chain);
   const tokenPrice = pricing.prices.get(token) || null;
   const tokenUsd = tokenPrice?.usd ?? null;
 
@@ -941,6 +941,8 @@ export async function analyzeToken(rpc, contract) {
 
   return {
     mode: 'ca',
+    chain: rpc.chain.id,
+    family: 'evm',
     address: token,
     scannedAt: Date.now(),
     meta,

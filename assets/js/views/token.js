@@ -4,6 +4,8 @@ import { addressUrl } from '../api.js';
 import { el } from '../dom.js';
 import {
   ZERO_ADDRESS,
+  age,
+  ageTitle,
   amount,
   blockNumber,
   integer,
@@ -611,6 +613,16 @@ function holdersPane(data) {
       { key: 'inCount', label: 'Buys', numeric: true },
       { key: 'outCount', label: 'Sells', numeric: true },
       { key: 'counterparties', label: 'Counterparties', numeric: true },
+      {
+        key: 'firstTs',
+        label: 'Age',
+        numeric: true,
+        defaultDir: 'asc',
+        help: 'How long this holder has been active, from its first indexed transfer',
+        render: (row) =>
+          `<span class="num" title="${ageTitle(row.firstTs)}">${age(row.firstTs)}</span>`,
+        exportValue: (row) => age(row.firstTs),
+      },
       {
         key: 'firstBlock',
         label: 'First seen',

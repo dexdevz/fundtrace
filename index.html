@@ -50,10 +50,26 @@
       </header>
 
       <section class="console" aria-label="Scan controls">
-        <div class="modeswitch" role="group" aria-label="Scan mode">
-          <button type="button" data-mode="wallet" aria-pressed="true">Trace wallet</button>
-          <button type="button" data-mode="multi" aria-pressed="false">Trace multiple</button>
-          <button type="button" data-mode="ca" aria-pressed="false">Scan contract</button>
+        <div class="consolebar">
+          <div class="modeswitch" role="group" aria-label="Scan mode">
+            <button type="button" data-mode="wallet" aria-pressed="true">Trace wallet</button>
+            <button type="button" data-mode="multi" aria-pressed="false">Trace multiple</button>
+            <button type="button" data-mode="ca" aria-pressed="false">Scan contract</button>
+          </div>
+
+          <div class="chainpick">
+            <label for="chainSelect">Chain</label>
+            <select id="chainSelect" aria-label="Chain to scan"></select>
+          </div>
+
+          <button class="btn btn--sm btn--ghost" id="historyToggle" type="button" hidden>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7" />
+              <path d="M3 3v6h6" />
+              <path d="M12 8v4l3 2" />
+            </svg>
+            Recent scans
+          </button>
         </div>
 
         <div class="searchrow" id="searchRow">
@@ -89,6 +105,17 @@
             </svg>
             <span id="goLabel">Trace wallet</span>
           </button>
+        </div>
+
+        <div class="historybox" id="historyBox" hidden>
+          <div class="historybox__head">
+            <div>
+              <h2>Recent scans</h2>
+              <p id="historyHint">Every scan is stored under a trace id - open one to replay it exactly as it was served.</p>
+            </div>
+            <button class="btn btn--sm btn--ghost" id="historyClose" type="button">Close</button>
+          </div>
+          <div class="historylist" id="historyList"></div>
         </div>
 
         <div class="walletbox" id="walletBox" hidden>

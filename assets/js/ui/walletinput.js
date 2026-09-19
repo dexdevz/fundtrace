@@ -20,7 +20,7 @@ import {
 export const MAX_WALLETS = 50;
 const MIN_ROWS = 3;
 
-export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
+export function createWalletInput({ onChange, onSubmit, onMessage, family = 'evm' } = {}) {
   const box = $('#walletBox');
   const rowsHost = $('#walletRows');
   const countNode = $('#walletCount');
@@ -32,18 +32,20 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
   // Raw row text, not normalized addresses: a half-typed row must survive a
   // re-render, and a typo has to stay visible so it can be corrected.
   let rows = Array.from({ length: MIN_ROWS }, () => '');
+  // Which address shape counts as valid; the chain picker moves it.
+  let addressFamily = family;
 
   limitNode.textContent = `Up to ${MAX_WALLETS} wallets per scan`;
 
   function addresses() {
-    return summarizeWallets(rows).valid;
+    return summarizeWallets(rows, addressFamily).valid;
   }
 
   function stateOf(index) {
-    const value = normalizeAddress(rows[index]);
+    const value = normalizeAddress(rows[index], addressFamily);
     if (!value) return 'empty';
-    if (!isAddress(value)) return 'invalid';
-    const firstIndex = rows.findIndex((row) => normalizeAddress(row) === value);
+    if (!isAddress(value, addressFamily)) return 'invalid';
+    const firstIndex = rows.findIndex((row) => normalizeAddress(row, addressFamily) === value);
     return firstIndex === index ? 'valid' : 'duplicate';
   }
 
@@ -62,7 +64,7 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
 
   function syncAll() {
     [...rowsHost.children].forEach((row, index) => syncRow(row, index));
-    const summary = summarizeWallets(rows);
+    const summary = summarizeWallets(rows, addressFamily);
     const parts = [];
     if (summary.valid.length) {
       parts.push(`${summary.valid.length} wallet${summary.valid.length === 1 ? '' : 's'} ready`);
@@ -86,7 +88,7 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
         autocapitalize: 'off',
         autocorrect: 'off',
         'aria-label': `Wallet address ${index + 1}`,
-        placeholder: '0x...',
+        placeholder: addressFamily === 'svm' ? 'Base58 account address' : '0x...',
       });
       input.addEventListener('input', () => {
         rows[index] = input.value;
@@ -94,7 +96,7 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
       });
       input.addEventListener('paste', (event) => {
         const text = event.clipboardData?.getData('text') || '';
-        const parsed = parseWalletList(text);
+        const parsed = parseWalletList(text, addressFamily);
         // A multi-address paste fills the list instead of stuffing one row.
         if (parsed.addresses.length <= 1) return;
         event.preventDefault();
@@ -104,7 +106,7 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
       input.addEventListener('keydown', (event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
-          if (index === rows.length - 1 && normalizeAddress(input.value)) addRow();
+          if (index === rows.length - 1 && normalizeAddress(input.value, addressFamily)) addRow();
           else if (addresses().length >= 2) onSubmit?.();
         }
         if (event.key === 'Backspace' && !input.value && rows.length > 1) {
@@ -150,8 +152,8 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
 
   /** Merge a parsed batch into the rows, filling blanks before appending. */
   function addAddresses(incoming, { source = 'list', skipped = 0 } = {}) {
-    const current = rows.map(normalizeAddress).filter(Boolean);
-    const merged = mergeWallets(current, incoming, { limit: MAX_WALLETS });
+    const current = rows.map((value) => normalizeAddress(value, addressFamily)).filter(Boolean);
+    const merged = mergeWallets(current, incoming, { limit: MAX_WALLETS, family: addressFamily });
     const blanks = Math.max(0, MIN_ROWS - merged.list.length);
     rows = [...merged.list, ...Array.from({ length: blanks }, () => '')];
     render();
@@ -177,7 +179,7 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
     if (!file) return;
     const reader = new FileReader();
     reader.addEventListener('load', () => {
-      const parsed = parseWalletCsv(String(reader.result || ''));
+      const parsed = parseWalletCsv(String(reader.result || ''), addressFamily);
       addAddresses(parsed.addresses, { source: 'csv', skipped: parsed.skipped });
     });
     reader.addEventListener('error', () => {
@@ -196,7 +198,7 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
     render({ focusIndex: 0 });
   });
   $('#walletBulkAdd').addEventListener('click', () => {
-    const parsed = parseWalletList(bulk.value);
+    const parsed = parseWalletList(bulk.value, addressFamily);
     addAddresses(parsed.addresses, { source: 'list', skipped: parsed.invalid.length });
     if (parsed.addresses.length) bulk.value = '';
   });
@@ -227,7 +229,7 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
     const file = event.dataTransfer?.files?.[0];
     if (file) return readCsv(file);
     const text = event.dataTransfer?.getData('text') || '';
-    if (text) addAddresses(parseWalletList(text).addresses);
+    if (text) addAddresses(parseWalletList(text, addressFamily).addresses);
   });
 
   render();
@@ -236,6 +238,12 @@ export function createWalletInput({ onChange, onSubmit, onMessage } = {}) {
     addresses,
     setVisible(visible) {
       box.hidden = !visible;
+    },
+    /** Switching chains re-validates every row against the new address shape. */
+    setFamily(next) {
+      if (next === addressFamily) return;
+      addressFamily = next;
+      render();
     },
     set(list) {
       rows = list.length ? [...list] : Array.from({ length: MIN_ROWS }, () => '');

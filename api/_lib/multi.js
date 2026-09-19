@@ -16,6 +16,7 @@
  */
 
 import { assetTransfers, pool } from './rpc.js';
+import { loadSvmWalletRecord } from './solana.js';
 import { traceFundingChain } from './wallet.js';
 import { hexToEth, isBurn, lower, normalizeTransfer, riskBand, riskScore, round } from './util.js';
 
@@ -42,8 +43,19 @@ const STRENGTH = {
 
 // ---------- Fetching ----------
 
-/** Everything one wallet contributes to the relationship graph. */
-async function loadWallet(rpc, address, { pages = 2, cap = 800 } = {}) {
+/**
+ * Everything one wallet contributes to the relationship graph.
+ *
+ * The two families reach the same record by very different routes - indexed
+ * transfers on EVM, sampled transactions on Solana - and everything downstream
+ * of here is chain-agnostic because of it.
+ */
+async function loadWallet(rpc, address, { pages = 2, cap = 800, sample } = {}) {
+  if (rpc.family === 'svm') return loadSvmWalletRecord(rpc, address, { sample });
+  return loadEvmWallet(rpc, address, { pages, cap });
+}
+
+async function loadEvmWallet(rpc, address, { pages = 2, cap = 800 } = {}) {
   const self = lower(address);
 
   // Out of budget: report the wallet as untraced rather than as a wallet with
@@ -101,6 +113,7 @@ async function loadWallet(rpc, address, { pages = 2, cap = 800 } = {}) {
       lastBlock: blocks.length ? Math.max(...blocks) : null,
       firstTs: transfers.find((t) => t.ts)?.ts || null,
       lastTs: [...transfers].reverse().find((t) => t.ts)?.ts || null,
+      firstTsExact: !(inbound.truncated || outbound.truncated),
     },
   };
 }
@@ -117,6 +130,7 @@ function emptySummary() {
     lastBlock: null,
     firstTs: null,
     lastTs: null,
+    firstTsExact: false,
   };
 }
 
@@ -658,19 +672,28 @@ function buildRisk({ wallets, pairs, sharedFunders, groups, bridges }) {
 // ---------- Entry point ----------
 
 export async function analyzeMulti(rpc, addresses, { depth = FUND_DEPTH } = {}) {
-  const seeds = [...new Set(addresses.map(lower))].slice(0, MAX_WALLETS);
+  // base58 is case-sensitive: lowercasing a Solana address destroys it, so the
+  // de-duplication has to normalize the way the chain family does.
+  const normalize = rpc.family === 'svm' ? (value) => String(value || '').trim() : lower;
+  const seeds = [...new Set(addresses.map(normalize))].slice(0, MAX_WALLETS);
 
   // One scan has one time budget however many wallets it carries. A wide set
   // therefore indexes one page per wallet instead of two: a shallower read of
   // every wallet beats a deep read of the first thirty and nothing after them.
   const wide = seeds.length > WIDE_SET;
-  const paging = wide ? { pages: 1, cap: 400 } : { pages: 2, cap: 800 };
+  // Solana costs one call per transaction read, so a wide set samples fewer of
+  // them; the EVM side pages instead. Both shrink for the same reason.
+  const paging = wide
+    ? { pages: 1, cap: 400, sample: 6 }
+    : { pages: 2, cap: 800, sample: 10 };
 
   const loaded = await pool(seeds, 6, (address) => loadWallet(rpc, address, paging));
   const wallets = loaded.filter(Boolean);
 
   return {
     ...composeMulti(wallets, { requested: addresses.length, depth }),
+    chain: rpc.chain.id,
+    family: rpc.family,
     rpcCalls: rpc.calls,
   };
 }

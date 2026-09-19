@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mockAnalyze, mockHealth } from './mock.js';
+import { mockAnalyze, mockHealth, mockScanGet, mockScanList, rememberScan } from './mock.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT = Number(process.env.PORT || 3000);
@@ -63,11 +63,31 @@ const server = createServer(async (req, res) => {
   if (url.pathname.startsWith('/api/')) {
     try {
       if (MOCK) {
-        if (url.pathname === '/api/health') return json(res, 200, mockHealth());
+        if (url.pathname === '/api/health') {
+          return json(res, 200, mockHealth(url.searchParams.get('chain') || 'robinhood'));
+        }
         if (url.pathname === '/api/analyze') {
           const body = await readBody(req);
           const result = mockAnalyze(body);
-          return json(res, result.error ? 400 : 200, result);
+          if (result.error) return json(res, 400, result);
+          // Mock history lives in memory, so the history UI is developable too.
+          rememberScan(result);
+          return json(res, 200, { ...result, history: { enabled: true, persisted: true } });
+        }
+        if (url.pathname === '/api/scans') {
+          const trace = url.searchParams.get('trace');
+          if (trace) {
+            const scan = mockScanGet(trace);
+            return json(res, scan ? 200 : 404, scan || { error: 'No scan is stored under that trace id.' });
+          }
+          return json(res, 200, {
+            enabled: true,
+            scans: mockScanList({
+              chain: url.searchParams.get('chain'),
+              address: url.searchParams.get('address'),
+              limit: url.searchParams.get('limit'),
+            }),
+          });
         }
         return json(res, 404, { error: 'Unknown endpoint' });
       }

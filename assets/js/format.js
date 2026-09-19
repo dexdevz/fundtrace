@@ -43,6 +43,17 @@ export function integer(value) {
   return n.toLocaleString();
 }
 
+/** Solana counts slots, EVM counts blocks; the UI should say which it means. */
+export function blockWord(family = 'evm', { plural = false, capital = false } = {}) {
+  const word = family === 'svm' ? 'slot' : 'block';
+  const text = plural ? `${word}s` : word;
+  return capital ? text[0].toUpperCase() + text.slice(1) : text;
+}
+
+export function tokenWord(family = 'evm') {
+  return family === 'svm' ? 'SPL mints' : 'ERC-20 contracts';
+}
+
 export function blockNumber(value) {
   if (!value && value !== 0) return '-';
   return `#${Number(value).toLocaleString()}`;
@@ -78,6 +89,52 @@ export function relativeTime(ms) {
     }
   }
   return 'just now';
+}
+
+/**
+ * How long a wallet has existed, in the coarsest unit that still says something.
+ *
+ * `exact: false` marks an age the scan can only bound from below - Solana
+ * history is walked backwards and can stop at a cap, so the first signature the
+ * scan reached is not always the first the wallet ever had. It renders with a
+ * leading "greater than" rather than quietly claiming a birthday it cannot see.
+ */
+export function age(ms, { exact = true } = {}) {
+  if (!ms) return '-';
+  const diff = Date.now() - Number(ms);
+  if (!Number.isFinite(diff) || diff < 0) return 'just now';
+
+  const days = diff / 86400000;
+  const years = Math.floor(days / 365.25);
+  const months = Math.floor(days / 30.44);
+  const hours = Math.floor(diff / 3600000);
+
+  // Each unit only appears once it has actually been reached: a 30-day-old
+  // wallet reads "30d", never "0mo 30d".
+  let text;
+  if (years >= 1) {
+    const rest = Math.floor((days - years * 365.25) / 30.44);
+    text = rest ? `${years}y ${rest}mo` : `${years}y`;
+  } else if (months >= 1) {
+    const rest = Math.floor(days - months * 30.44);
+    text = rest ? `${months}mo ${rest}d` : `${months}mo`;
+  } else if (days >= 1) {
+    text = `${Math.floor(days)}d`;
+  } else if (hours >= 1) {
+    text = `${hours}h`;
+  } else {
+    text = `${Math.max(1, Math.floor(diff / 60000))}m`;
+  }
+
+  return exact ? text : `>${text}`;
+}
+
+/** The sentence behind an age cell: when, and how sure the scan is of it. */
+export function ageTitle(ms, exact = true) {
+  if (!ms) return 'No first activity was found in the indexed history.';
+  return exact
+    ? `First activity ${timestamp(ms)}`
+    : `Oldest activity this scan reached: ${timestamp(ms)}. The history was longer than the scan could read, so the wallet is at least this old.`;
 }
 
 export function duration(ms) {
@@ -138,6 +195,18 @@ export function escapeHtml(value) {
   );
 }
 
-export function isValidAddress(value) {
-  return /^0x[a-fA-F0-9]{40}$/.test((value || '').trim());
+const ADDRESS_SHAPE = {
+  evm: /^0x[a-fA-F0-9]{40}$/,
+  svm: /^[1-9A-HJ-NP-Za-km-z]{32,44}$/,
+};
+
+export function isValidAddress(value, family = 'evm') {
+  return (ADDRESS_SHAPE[family] || ADDRESS_SHAPE.evm).test((value || '').trim());
+}
+
+/** What to tell someone who pasted the wrong thing for the chain they picked. */
+export function addressHint(family = 'evm') {
+  return family === 'svm'
+    ? 'That is not a valid Solana address - it needs to be a base58 account key.'
+    : 'That is not a valid EVM address - it needs 0x plus 40 hex characters.';
 }

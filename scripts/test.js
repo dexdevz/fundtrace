@@ -9,7 +9,25 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { classifyLegs, rollup, valueTrader } from '../api/_lib/trades.js';
-import { buildRelations, composeMulti } from '../api/_lib/multi.js';
+import { analyzeMulti, buildRelations, composeMulti } from '../api/_lib/multi.js';
+import {
+  accountList,
+  balanceDeltas,
+  classifyTransaction,
+  fundingFromTransaction,
+  tokenDeltas,
+} from '../api/_lib/solana.js';
+import { buildScanRows } from '../api/_lib/db.js';
+import { isTraceId, newTraceId, traceTime } from '../api/_lib/trace.js';
+import {
+  explorerPaths,
+  getChain,
+  isChain,
+  isValidAddress,
+  normalizeAddress as normalizeChainAddress,
+  publicChains,
+} from '../api/_lib/chains.js';
+import { addressHint, age } from '../assets/js/format.js';
 import { gini, hhi, histogram, isBurn, pct, round } from '../api/_lib/util.js';
 import {
   mergeWallets,
@@ -483,4 +501,250 @@ test('the row summary separates valid, invalid and duplicate entries', () => {
   assert.deepEqual(summary.invalid, ['oops']);
   assert.equal(summary.duplicates.length, 1);
   assert.equal(summary.empty, 1);
+});
+
+// ---------- Solana transaction parsing ----------
+
+const SOL_A = 'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH';
+const SOL_B = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM';
+const SOL_C = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
+
+/** The shape getTransaction returns with jsonParsed encoding. */
+const solTx = ({
+  signature = '5xh',
+  keys = [SOL_A, SOL_B],
+  pre = [2_000_000_000, 1_000_000_000],
+  post = [1_500_000_000, 1_499_995_000],
+  fee = 5_000,
+  slot = 250_000_000,
+  blockTime = 1_700_000_000,
+  loaded,
+  preTokenBalances = [],
+  postTokenBalances = [],
+  err = null,
+} = {}) => ({
+  slot,
+  blockTime,
+  transaction: {
+    signatures: [signature],
+    message: { accountKeys: keys.map((pubkey) => ({ pubkey, signer: false, writable: true })) },
+  },
+  meta: { fee, preBalances: pre, postBalances: post, err, loadedAddresses: loaded, preTokenBalances, postTokenBalances },
+});
+
+test('balanceDeltas takes the fee back out for the fee payer only', () => {
+  const deltas = balanceDeltas(solTx());
+  assert.equal(deltas[0].address, SOL_A);
+  assert.equal(deltas[0].delta, -0.5, 'raw delta includes the fee it paid');
+  assert.equal(deltas[0].deltaExFee, -0.499995, 'the transferred amount excludes the fee');
+  assert.equal(deltas[1].deltaExFee, 0.499995, 'a non-payer keeps its raw delta');
+});
+
+test('accountList appends the addresses a versioned transaction loaded', () => {
+  const keys = accountList(
+    solTx({ keys: [SOL_A], loaded: { writable: [SOL_B], readonly: [SOL_C] } })
+  );
+  assert.deepEqual(keys, [SOL_A, SOL_B, SOL_C], 'writable loaded keys come before readonly');
+});
+
+test('classifyTransaction names the account on the other side of the move', () => {
+  const out = classifyTransaction(solTx(), SOL_A);
+  assert.equal(out.direction, 'out');
+  assert.equal(out.counterparty, SOL_B);
+  assert.equal(out.value, 0.499995);
+
+  const inbound = classifyTransaction(solTx(), SOL_B);
+  assert.equal(inbound.direction, 'in');
+  assert.equal(inbound.counterparty, SOL_A);
+});
+
+test('classifyTransaction picks the largest opposite move, not the first', () => {
+  const tx = solTx({
+    keys: [SOL_A, SOL_B, SOL_C],
+    pre: [10_000_000_000, 0, 0],
+    post: [1_999_995_000, 1_000_000_000, 7_000_000_000],
+  });
+  const out = classifyTransaction(tx, SOL_A);
+  assert.equal(out.counterparty, SOL_C, 'the 7 SOL leg outweighs the 1 SOL leg');
+});
+
+test('classifyTransaction returns null for a wallet not in the transaction', () => {
+  assert.equal(classifyTransaction(solTx(), SOL_C), null);
+});
+
+test('fundingFromTransaction only reports a credit, never a debit', () => {
+  const tx = solTx();
+  assert.equal(fundingFromTransaction(tx, SOL_A), null, 'A paid out, so A was not funded here');
+
+  const funding = fundingFromTransaction(tx, SOL_B);
+  assert.equal(funding.from, SOL_A);
+  assert.equal(funding.value, 0.499995);
+  assert.equal(funding.asset, 'SOL');
+  assert.equal(funding.ts, 1_700_000_000_000, 'blockTime is seconds; the app works in ms');
+});
+
+test('tokenDeltas reports owner moves, including a balance emptied to nothing', () => {
+  const tx = solTx({
+    preTokenBalances: [
+      { accountIndex: 1, owner: SOL_B, mint: 'MintX', uiTokenAmount: { uiAmount: 100 } },
+      { accountIndex: 2, owner: SOL_C, mint: 'MintY', uiTokenAmount: { uiAmount: 40 } },
+    ],
+    postTokenBalances: [
+      { accountIndex: 1, owner: SOL_B, mint: 'MintX', uiTokenAmount: { uiAmount: 250 } },
+    ],
+  });
+  const deltas = tokenDeltas(tx);
+  assert.deepEqual(deltas, [
+    { owner: SOL_B, mint: 'MintX', delta: 150 },
+    { owner: SOL_C, mint: 'MintY', delta: -40 },
+  ]);
+});
+
+// ---------- Scan rows for the history tables ----------
+
+test('buildScanRows keys a group by its members, not by its scan ordinal', () => {
+  const members = ['0xb', '0xa', '0xc'];
+  const first = buildScanRows('ft_1', {
+    mode: 'multi',
+    chain: 'base',
+    family: 'evm',
+    summary: { walletCount: 3, groupCount: 1, pairCount: 3 },
+    wallets: members.map((address) => ({ address, group: 'G1', links: 2, firstTs: 1_700_000_000_000 })),
+    groups: [{ id: 'G1', size: 3, wallets: members, pairCount: 3, strength: 90, sources: ['0xf'] }],
+  });
+  // Same wallets, different scan, different per-scan ordinal.
+  const second = buildScanRows('ft_2', {
+    mode: 'multi',
+    chain: 'base',
+    family: 'evm',
+    summary: { walletCount: 3, groupCount: 1, pairCount: 3 },
+    wallets: [...members].reverse().map((address) => ({ address, group: 'G2', links: 2 })),
+    groups: [{ id: 'G2', size: 3, wallets: [...members].reverse(), pairCount: 3, strength: 90, sources: [] }],
+  });
+
+  assert.equal(first.groups[0].group_key, second.groups[0].group_key, 'membership is the identity');
+  assert.notEqual(first.groups[0].group_id, second.groups[0].group_id);
+  assert.equal(first.wallets[0].group_key, first.groups[0].group_key, 'wallet rows carry it too');
+  assert.ok(first.wallets[0].first_ts instanceof Date, 'epoch ms is stored as a timestamp');
+});
+
+test('buildScanRows indexes a single-wallet scan by its subject', () => {
+  const { scan, wallets, groups } = buildScanRows('ft_3', {
+    mode: 'wallet',
+    chain: 'solana',
+    family: 'svm',
+    address: SOL_A,
+    summary: { firstTs: 1_700_000_000_000, nativeBalance: 4.2, txCount: 88 },
+    funding: { l1Source: SOL_B, l2Source: SOL_C },
+    siblings: { l1: [{ address: SOL_C }] },
+    risk: { score: 42, band: 'medium' },
+  });
+
+  assert.equal(scan.address, SOL_A);
+  assert.equal(scan.family, 'svm');
+  assert.equal(scan.risk_score, 42);
+  assert.equal(wallets.length, 1);
+  assert.equal(wallets[0].l1_funder, SOL_B);
+  assert.equal(wallets[0].links, 1);
+  assert.deepEqual(groups, [], 'a single wallet is not a group');
+});
+
+test('a trace id sorts by time and round-trips its timestamp', () => {
+  const early = newTraceId(1_700_000_000_000);
+  const late = newTraceId(1_800_000_000_000);
+  assert.ok(isTraceId(early) && isTraceId(late));
+  assert.ok(early < late, 'ids sort in the order they were minted');
+  assert.equal(traceTime(early), 1_700_000_000_000);
+  assert.equal(traceTime('not-a-trace'), null);
+  assert.equal(isTraceId('ft_short_x'), false);
+});
+
+// ---------- Wallet age ----------
+
+const DAY = 86_400_000;
+
+test('age names the coarsest unit it has actually reached', () => {
+  const ago = (ms) => Date.now() - ms;
+  assert.equal(age(ago(40 * 60_000)), '40m');
+  assert.equal(age(ago(5 * 3_600_000)), '5h');
+  assert.equal(age(ago(3 * DAY)), '3d');
+  assert.equal(age(ago(30 * DAY)), '30d', 'a month is 30.44 days, so 30 is still days');
+  assert.equal(age(ago(31 * DAY)), '1mo');
+  assert.equal(age(ago(366 * DAY)), '1y');
+  assert.equal(age(ago(800 * DAY)), '2y 2mo');
+});
+
+test('age marks a lower bound when the history was longer than the scan', () => {
+  assert.equal(age(Date.now() - 90 * DAY, { exact: false }), '>2mo 29d');
+  assert.equal(age(null), '-', 'no first activity is a dash, never "0m"');
+  assert.equal(age(Date.now() + DAY), 'just now', 'a clock skew never reads as negative age');
+});
+
+test('addressHint names the shape the selected chain actually wants', () => {
+  assert.match(addressHint('evm'), /0x plus 40 hex/);
+  assert.match(addressHint('svm'), /base58/);
+});
+
+// ---------- Chain registry ----------
+
+test('each chain validates the address shape its family uses', () => {
+  const evm = getChain('base');
+  const svm = getChain('solana');
+  const hex = `0x${'a'.repeat(40)}`;
+  const b58 = 'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH';
+
+  assert.ok(isValidAddress(hex, evm));
+  assert.ok(!isValidAddress(b58, evm));
+  assert.ok(isValidAddress(b58, svm));
+  assert.ok(!isValidAddress(hex, svm), '0x is not a base58 key');
+});
+
+test('normalizing lowercases EVM but never touches base58', () => {
+  const mixed = '0xAAAABBBBCCCCDDDDEEEEFFFF0000111122223333';
+  assert.equal(normalizeChainAddress(mixed, getChain('ethereum')), mixed.toLowerCase());
+  const b58 = 'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH';
+  assert.equal(normalizeChainAddress(b58, getChain('solana')), b58, 'case is meaning in base58');
+});
+
+test('explorer paths follow the chain, and Solana does not say /address/', () => {
+  assert.equal(explorerPaths(getChain('base')).address, 'https://basescan.org/address/');
+  assert.equal(explorerPaths(getChain('solana')).address, 'https://solscan.io/account/');
+});
+
+test('contract mode is offered only where an ERC-20 ledger exists', () => {
+  const byId = Object.fromEntries(publicChains().map((chain) => [chain.id, chain]));
+  assert.ok(byId.ethereum.modes.includes('ca'));
+  assert.ok(!byId.solana.modes.includes('ca'), 'Solana has no ERC-20 ledger to read');
+  assert.deepEqual(byId.solana.modes, ['wallet', 'multi']);
+});
+
+test('an unknown chain falls back rather than throwing', () => {
+  assert.equal(getChain('dogecoin').id, 'robinhood');
+  assert.equal(isChain('dogecoin'), false);
+  assert.equal(isChain('SOLANA'), true, 'chain ids are case-insensitive');
+});
+
+test('multi mode keeps base58 intact and still de-duplicates', async () => {
+  const seen = [];
+  // A stand-in RPC: analyzeMulti only needs the family, the deadline and the
+  // loader path, so the seeds it resolves can be checked without a network.
+  const rpc = {
+    family: 'svm',
+    chain: { id: 'solana' },
+    calls: 0,
+    deadline: { expired: () => true },
+  };
+  const data = await analyzeMulti(rpc, [
+    'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH',
+    '  9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM  ',
+    'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH',
+  ]);
+  seen.push(...data.addresses);
+
+  assert.deepEqual(seen, [
+    'HN7cABqLq46Es1jh92dQQisAq662SmxELLLsHHe4YWrH',
+    '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM',
+  ], 'case is preserved, whitespace is not, and the repeat is dropped');
+  assert.equal(data.chain, 'solana');
+  assert.equal(data.family, 'svm');
 });

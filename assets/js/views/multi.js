@@ -2,8 +2,11 @@
 
 import { el } from '../dom.js';
 import {
+  age,
+  ageTitle,
   amount,
   blockNumber,
+  blockWord,
   exact,
   integer,
   relativeTime,
@@ -91,6 +94,9 @@ function walletChips(addresses, limit = 8) {
 function overviewPane(data) {
   const s = data.summary;
   const topFunder = data.sharedFunders[0];
+  const dated = data.wallets.filter((row) => row.firstTs);
+  const youngest = dated.length ? dated.reduce((a, b) => (a.firstTs > b.firstTs ? a : b)) : null;
+  const oldest = dated.length ? dated.reduce((a, b) => (a.firstTs < b.firstTs ? a : b)) : null;
 
   const stack = el('div', { class: 'stack' }, [
     panel({
@@ -125,9 +131,18 @@ function overviewPane(data) {
         },
         {
           label: 'Tightest funding window',
-          value: s.tightestWindow === null || s.tightestWindow === undefined ? '-' : `${integer(s.tightestWindow)} blocks`,
+          value:
+            s.tightestWindow === null || s.tightestWindow === undefined
+              ? '-'
+              : `${integer(s.tightestWindow)} ${blockWord(data.family, { plural: true })}`,
           sub: 'Between wallets funded by one source',
           help: 'A near-simultaneous spread from one source is the scripted-distribution signature.',
+        },
+        {
+          label: 'Youngest wallet',
+          value: youngest ? age(youngest.firstTs, { exact: youngest.firstTsExact !== false }) : '-',
+          sub: oldest ? `Oldest in the set ${age(oldest.firstTs, { exact: oldest.firstTsExact !== false })}` : 'No first activity found',
+          help: 'A set of wallets that are all the same age is a set that was created together.',
         },
         {
           label: 'Combined balance',
@@ -166,6 +181,7 @@ function overviewPane(data) {
                 ['Out', amount(row.outValue, 6)],
                 ['Balance', row.nativeBalance === null ? '-' : exact(row.nativeBalance, 6)],
                 ['Transfers', integer(row.txCount)],
+                ['Age', age(row.firstTs, { exact: row.firstTsExact !== false })],
                 ['Direct funder', row.l1Funder ? shortAddress(row.l1Funder, 8) : 'None traced'],
               ],
             })
@@ -745,6 +761,20 @@ function walletPane(data) {
       { key: 'txCount', label: 'Transfers', numeric: true },
       { key: 'counterpartyCount', label: 'Counterparties', numeric: true },
       { key: 'depthReached', label: 'Hops traced', numeric: true },
+      {
+        key: 'firstTs',
+        label: 'Age',
+        numeric: true,
+        defaultDir: 'asc',
+        help: 'How long the wallet has been active, oldest activity this scan could see',
+        render: (row) =>
+          el('span', {
+            class: 'num',
+            title: ageTitle(row.firstTs, row.firstTsExact !== false),
+            text: age(row.firstTs, { exact: row.firstTsExact !== false }),
+          }),
+        exportValue: (row) => age(row.firstTs, { exact: row.firstTsExact !== false }),
+      },
       { key: 'firstBlock', label: 'First seen', numeric: true, render: (row) => blockNumber(row.firstBlock) },
       {
         key: 'lastTs',
@@ -773,6 +803,7 @@ function walletPane(data) {
                 ['Net flow', `${row.netFlow > 0 ? '+' : ''}${amount(row.netFlow, 6)}`],
                 ['Transfers', integer(row.txCount)],
                 ['Counterparties', integer(row.counterpartyCount)],
+                ['Age', age(row.firstTs, { exact: row.firstTsExact !== false })],
                 ['Hops traced', integer(row.depthReached)],
               ],
             })

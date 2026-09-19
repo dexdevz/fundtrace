@@ -709,3 +709,165 @@
     font-size: 0.7rem;
   }
 }
+
+/* ---------- Console bar: mode, chain, history ---------- */
+
+.consolebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.chainpick {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0 0.5rem 0 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-1);
+}
+
+.chainpick label {
+  color: var(--ink-3);
+  font-size: var(--step--1);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.chainpick select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--step--1);
+  font-weight: 600;
+  padding: 0.5rem 1.4rem 0.5rem 0;
+  cursor: pointer;
+  outline: none;
+  /* The native arrow is invisible on a dark ground in several browsers. */
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%),
+    linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
+  background-position: right 0.55rem center, right 0.25rem center;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.chainpick select option {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.chainpick:focus-within {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 3px rgba(76, 201, 240, 0.1);
+}
+
+.consolebar #historyToggle {
+  margin-left: auto;
+}
+
+/* ---------- Scan history ---------- */
+
+.historybox {
+  margin-top: var(--gap-3);
+  padding: var(--gap-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-1);
+}
+
+.historybox__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-2);
+}
+
+.historybox__head h2 {
+  font-size: var(--step-0);
+}
+
+.historybox__head p {
+  margin-top: 0.1rem;
+  color: var(--ink-3);
+  font-size: var(--step--1);
+}
+
+.historybox__head .btn {
+  margin-left: auto;
+}
+
+.historylist {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: var(--gap-3);
+  max-height: 17rem;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.historyrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.historyrow:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+}
+
+.historyrow__trace {
+  font-family: var(--mono);
+  font-size: var(--step--1);
+  color: var(--ink-2);
+}
+
+.historyrow__when {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: var(--step--1);
+}
+
+.tracepill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: var(--step--1);
+}
+
+.tracepill[data-stored="false"] {
+  border-style: dashed;
+}
+
+@media (max-width: 760px) {
+  .consolebar #historyToggle {
+    margin-left: 0;
+  }
+
+  .chainpick {
+    flex: 1;
+  }
+
+  .chainpick select {
+    width: 100%;
+  }
+}
