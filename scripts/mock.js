@@ -58,6 +58,101 @@ export function mockHealth(chainId = 'robinhood') {
 }
 
 /**
+ * Live-balance fixture. Deliberately mixed: a couple of priced tokens, one with
+ * no pool at all, and one wallet holding nothing but the native asset - the
+ * three cases the Balances tab has to render differently.
+ */
+function mockBalances(wallets, chainCfg, random, make) {
+  const catalogue = [
+    { symbol: 'USDC', decimals: 6, price: 1 },
+    { symbol: 'WIF', decimals: 9, price: 2.41 },
+    { symbol: 'BONK', decimals: 5, price: 0.000031 },
+    { symbol: 'NOPOOL', decimals: 18, price: null },
+  ].map((token) => ({ ...token, contract: make() }));
+
+  const nativeUsd = chainCfg.family === 'svm' ? 168.42 : 3120.55;
+
+  const priced = wallets.map((wallet, index) => {
+    const native = wallet.summary.nativeBalance ?? 0;
+    // Every third wallet holds only the native asset.
+    const held = index % 3 === 1 ? [] : catalogue.slice(0, 2 + (index % 3));
+    const tokens = held.map((token) => {
+      const amount = Number((random() * (token.price === null ? 5_000 : 900 / (token.price || 1))).toFixed(6));
+      return {
+        contract: token.contract,
+        symbol: token.symbol,
+        name: token.symbol,
+        decimals: token.decimals,
+        assumedDecimals: false,
+        amount,
+        priceUsd: token.price,
+        usd: token.price === null ? null : Number((amount * token.price).toFixed(2)),
+      };
+    });
+    const tokenUsd = tokens.reduce((sum, token) => sum + (token.usd || 0), 0);
+    const nativeValue = Number((native * nativeUsd).toFixed(2));
+    return {
+      address: wallet.address,
+      native,
+      tokens: tokens.sort((a, b) => (b.usd ?? -1) - (a.usd ?? -1)),
+      tokenCount: tokens.length,
+      pricedTokenCount: tokens.filter((token) => token.usd !== null).length,
+      nativeUsd: nativeValue,
+      tokenUsd: Number(tokenUsd.toFixed(2)),
+      totalUsd: Number((nativeValue + tokenUsd).toFixed(2)),
+      partial: false,
+    };
+  });
+
+  const tokenMap = new Map();
+  for (const wallet of priced) {
+    for (const token of wallet.tokens) {
+      const entry = tokenMap.get(token.contract) || {
+        contract: token.contract,
+        symbol: token.symbol,
+        decimals: token.decimals,
+        amount: 0,
+        usd: 0,
+        priced: token.usd !== null,
+        holders: [],
+      };
+      entry.amount += token.amount;
+      if (token.usd !== null) entry.usd += token.usd;
+      entry.holders.push({ address: wallet.address, amount: token.amount, usd: token.usd });
+      tokenMap.set(token.contract, entry);
+    }
+  }
+
+  return {
+    chain: chainCfg.id,
+    nativeSymbol: chainCfg.nativeSymbol,
+    nativeUsd,
+    source: 'dexscreener',
+    asOf: Date.now(),
+    priced: true,
+    truncated: false,
+    wallets: priced,
+    tokens: [...tokenMap.values()]
+      .map((entry) => ({
+        ...entry,
+        amount: Number(entry.amount.toFixed(6)),
+        usd: entry.priced ? Number(entry.usd.toFixed(2)) : null,
+        holderCount: entry.holders.length,
+      }))
+      .sort((a, b) => (b.usd ?? -1) - (a.usd ?? -1)),
+    totals: {
+      walletCount: priced.length,
+      native: Number(priced.reduce((sum, w) => sum + (w.native || 0), 0).toFixed(9)),
+      nativeUsd: Number(priced.reduce((sum, w) => sum + w.nativeUsd, 0).toFixed(2)),
+      tokenUsd: Number(priced.reduce((sum, w) => sum + w.tokenUsd, 0).toFixed(2)),
+      totalUsd: Number(priced.reduce((sum, w) => sum + w.totalUsd, 0).toFixed(2)),
+      tokenCount: tokenMap.size,
+      pricedWallets: priced.length,
+    },
+  };
+}
+
+/**
  * In-memory scan history for `--mock`, so the trace id and the history drawer
  * can be developed without a Postgres. It is deliberately not persistent.
  */
@@ -269,6 +364,7 @@ function mockMulti(list, chain = getChain('robinhood')) {
 
   return {
     ...composeMulti(wallets, { requested: list.length }),
+    balances: mockBalances(wallets, chain, random, make),
     explorer: 'https://robinhoodchain.blockscout.com',
     elapsedMs: 1200 + Math.floor(random() * 2500),
     rpcCalls: list.length * 6,

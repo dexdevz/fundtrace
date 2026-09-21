@@ -9,9 +9,11 @@ import {
   blockWord,
   exact,
   integer,
+  percent,
   relativeTime,
   shortAddress,
   timestamp,
+  usd,
 } from '../format.js';
 import {
   addressCell,
@@ -22,6 +24,7 @@ import {
   riskPanel,
   signed,
   tiles,
+  usdCell,
   vizPanel,
 } from '../ui/components.js';
 import { dataTable } from '../ui/table.js';
@@ -49,6 +52,12 @@ export function multiTabs(data) {
     { id: 'relationships', label: 'Relationships', count: s.pairCount, render: () => relationshipPane(data) },
     { id: 'funders', label: 'Funders', count: s.sharedFunderCount, render: () => funderPane(data) },
     { id: 'groups', label: 'Groups', count: s.groupCount, render: () => groupPane(data) },
+    {
+      id: 'balances',
+      label: 'Balances',
+      count: data.balances?.totals?.tokenCount ?? null,
+      render: () => balancePane(data),
+    },
     { id: 'network', label: 'Network', count: s.walletCount, render: () => networkPane(data) },
     { id: 'wallets', label: 'Wallets', count: s.walletCount, render: () => walletPane(data) },
   ];
@@ -711,6 +720,311 @@ function groupPane(data) {
   }
 
   return body;
+}
+
+// ---------- Balances ----------
+
+/**
+ * What the wallets hold right now.
+ *
+ * Every other tab is built from history - received minus sent. This one asks
+ * the chain, which is a different claim: a truncated history and a live balance
+ * disagree often, and when they do the chain is right.
+ */
+function balancePane(data) {
+  const balances = data.balances;
+  const body = el('div', { class: 'stack' });
+
+  if (!balances || !balances.wallets?.length) {
+    body.append(
+      panel({
+        title: 'Balances',
+        subtitle: 'What each submitted wallet holds right now',
+        flush: true,
+        // This also covers a scan stored before balances existed, so the
+        // message says what is true of both: nothing was recorded here.
+        body: emptyState(
+          'No balances were recorded for this scan. They are read live while a scan runs - re-scan these wallets to see what they hold now.'
+        ),
+      })
+    );
+    return body;
+  }
+
+  const native = balances.nativeSymbol || 'ETH';
+  const totals = balances.totals;
+  const byAddress = new Map(data.wallets.map((row) => [row.address, row]));
+  const groupOf = (address) => byAddress.get(address)?.group || null;
+  const colorOf = (address) => {
+    const row = byAddress.get(address);
+    return row?.group ? seriesColor(row.colorIndex) : 'var(--series-other)';
+  };
+
+  if (!balances.priced) {
+    body.append(
+      note(
+        'No priced pool was found for these assets, so balances are shown in token amounts only. Amounts are exact; the missing piece is a USD quote, and FundTrace leaves that blank rather than guessing.'
+      )
+    );
+  } else if (totals.pricedWallets < totals.walletCount) {
+    body.append(
+      note(
+        `<strong>${integer(totals.walletCount - totals.pricedWallets)} of ${integer(
+          totals.walletCount
+        )} wallets could not be valued.</strong> They hold assets with no priced pool, so their USD column is blank rather than zero.`
+      )
+    );
+  }
+  if (balances.truncated) {
+    body.append(
+      note(
+        'Some wallets hold more tokens than this scan read, or more tokens than it could name. Amounts shown are exact for the positions listed.'
+      )
+    );
+  }
+
+  body.append(
+    panel({
+      title: 'Holdings across the set',
+      subtitle: `Live balances for ${integer(totals.walletCount)} wallets${
+        balances.asOf ? ` - prices as of ${timestamp(balances.asOf)}` : ''
+      }`,
+      body: tiles([
+        {
+          label: `Total ${native}`,
+          value: exact(totals.native, 6),
+          sub: totals.nativeUsd === null ? 'No native price available' : usd(totals.nativeUsd),
+        },
+        {
+          label: 'Distinct tokens',
+          value: integer(totals.tokenCount),
+          sub: 'Across every submitted wallet',
+        },
+        {
+          label: 'Token value',
+          value: totals.tokenUsd === null ? '-' : usd(totals.tokenUsd),
+          sub: balances.priced ? 'Priced holdings only' : 'No priced pools found',
+        },
+        {
+          label: 'Total value',
+          value: totals.totalUsd === null ? '-' : usd(totals.totalUsd),
+          sub: `Native plus priced tokens, ${integer(totals.pricedWallets)} of ${integer(
+            totals.walletCount
+          )} wallets valued`,
+          help: 'Unpriced holdings are excluded rather than counted as zero, so this is a floor, not a portfolio valuation.',
+        },
+      ]),
+    })
+  );
+
+  body.append(
+    vizPanel({
+      title: 'Wallets by what they hold',
+      subtitle: balances.priced
+        ? 'Area is the value held now - colour is the group'
+        : `Area is the ${native} balance held now - colour is the group`,
+      render: (host) =>
+        renderBubbles(host, {
+          items: balances.wallets.map((wallet) =>
+            addressBubble(wallet.address, {
+              label: groupOf(wallet.address) || 'SOLO',
+              value: balances.priced ? wallet.totalUsd || 0 : wallet.native || 0,
+              display: balances.priced
+                ? wallet.totalUsd === null
+                  ? 'Not priced'
+                  : usd(wallet.totalUsd)
+                : `${exact(wallet.native, 6)} ${native}`,
+              color: colorOf(wallet.address),
+              rows: [
+                [native, wallet.native === null ? '-' : exact(wallet.native, 6)],
+                ['Native value', wallet.nativeUsd === null ? '-' : usd(wallet.nativeUsd)],
+                ['Tokens held', integer(wallet.tokenCount)],
+                ['Token value', wallet.tokenUsd ? usd(wallet.tokenUsd) : '-'],
+                ['Group', groupOf(wallet.address) || 'None'],
+              ],
+            })
+          ),
+          legend: groupLegend(data),
+          valueLabel: balances.priced ? 'Value held' : `${native} held`,
+          ariaLabel: 'Bubble chart of the submitted wallets, sized by what they hold now',
+          emptyMessage: 'No balances were read.',
+        }),
+    })
+  );
+
+  // Clicking a wallet opens its holdings under the table rather than in a
+  // dialog: the set stays on screen while one wallet is read.
+  const detail = el('div');
+  const showHoldings = (wallet) => detail.replaceChildren(holdingsTable(wallet, balances));
+
+  body.append(
+    panel({
+      title: 'Balance per wallet',
+      subtitle: 'Click a wallet to list everything it holds',
+      flush: true,
+      body: dataTable({
+        rows: balances.wallets,
+        exportName: 'fundtrace-multi-balances.csv',
+        initialSort: { key: balances.priced ? 'totalUsd' : 'native', dir: 'desc' },
+        searchKeys: ['address'],
+        onRowClick: showHoldings,
+        selectedKey: balances.wallets[0]?.address,
+        emptyMessage: 'No balances were read for this scan.',
+        columns: [
+          { key: 'address', label: 'Wallet', render: (row) => addressCell(row.address) },
+          {
+            key: 'group',
+            label: 'Group',
+            render: (row) =>
+              groupOf(row.address)
+                ? `<span class="badge badge--s${Math.min((byAddress.get(row.address)?.colorIndex ?? 0) + 1, 3)}">${groupOf(row.address)}</span>`
+                : '-',
+            sortValue: (row) => groupOf(row.address) || '',
+            exportValue: (row) => groupOf(row.address) || '',
+          },
+          {
+            key: 'native',
+            label: native,
+            numeric: true,
+            render: (row) => (row.native === null ? '-' : exact(row.native, 6)),
+          },
+          {
+            key: 'nativeUsd',
+            label: 'Native value',
+            numeric: true,
+            render: (row) => usdCell(row.nativeUsd),
+          },
+          { key: 'tokenCount', label: 'Tokens', numeric: true },
+          {
+            key: 'tokenUsd',
+            label: 'Token value',
+            numeric: true,
+            render: (row) => (row.tokenCount ? usdCell(row.tokenUsd) : el('span', { class: 'muted', text: '-' })),
+          },
+          {
+            key: 'totalUsd',
+            label: 'Total value',
+            numeric: true,
+            render: (row) => usdCell(row.totalUsd),
+          },
+          {
+            key: 'pricedTokenCount',
+            label: 'Priced',
+            numeric: true,
+            help: 'How many of this wallet\u2019s tokens had a priced pool',
+            render: (row) =>
+              row.tokenCount
+                ? `${integer(row.pricedTokenCount)}/${integer(row.tokenCount)}`
+                : '-',
+          },
+        ],
+      }),
+    })
+  );
+
+  body.append(detail);
+  queueMicrotask(() => showHoldings(balances.wallets[0]));
+
+  body.append(
+    panel({
+      title: 'Tokens across the set',
+      subtitle: 'Every token any of these wallets holds, and how many of them hold it',
+      flush: true,
+      body: dataTable({
+        rows: balances.tokens,
+        exportName: 'fundtrace-multi-token-holdings.csv',
+        initialSort: { key: 'holderCount', dir: 'desc' },
+        searchKeys: ['contract', 'symbol'],
+        rowKey: (row) => row.contract,
+        emptyMessage: 'None of these wallets holds a token balance.',
+        columns: [
+          { key: 'symbol', label: 'Token', render: (row) => `<strong>${row.symbol}</strong>` },
+          { key: 'contract', label: 'Contract', render: (row) => addressCell(row.contract) },
+          {
+            key: 'holderCount',
+            label: 'Held by',
+            numeric: true,
+            render: (row) =>
+              `${integer(row.holderCount)} of ${integer(balances.totals.walletCount)}`,
+            sortValue: (row) => row.holderCount,
+          },
+          {
+            key: 'holders',
+            label: 'Which wallets',
+            sortable: false,
+            render: (row) => walletChips(row.holders.map((holder) => holder.address), 6),
+            exportValue: (row) => row.holders.map((holder) => holder.address).join(' '),
+          },
+          { key: 'amount', label: 'Total held', numeric: true, render: (row) => amount(row.amount) },
+          { key: 'usd', label: 'Value', numeric: true, render: (row) => usdCell(row.usd) },
+        ],
+      }),
+    })
+  );
+
+  return body;
+}
+
+/** One wallet's positions, native first because it is the one always present. */
+function holdingsTable(wallet, balances) {
+  if (!wallet) return el('div');
+  const native = balances.nativeSymbol || 'ETH';
+
+  const rows = [
+    {
+      contract: '',
+      symbol: native,
+      name: 'Native balance',
+      amount: wallet.native ?? 0,
+      usd: wallet.nativeUsd,
+      share: wallet.totalUsd ? ((wallet.nativeUsd || 0) / wallet.totalUsd) * 100 : null,
+      assumedDecimals: false,
+    },
+    ...wallet.tokens.map((token) => ({
+      ...token,
+      share: wallet.totalUsd && token.usd !== null ? (token.usd / wallet.totalUsd) * 100 : null,
+    })),
+  ];
+
+  return panel({
+    title: `Holdings of ${shortAddress(wallet.address, 10)}`,
+    subtitle: `${integer(wallet.tokenCount)} token${wallet.tokenCount === 1 ? '' : 's'} plus native${
+      wallet.totalUsd === null ? ' - no priced pool for these assets' : ` - ${usd(wallet.totalUsd)} in total`
+    }`,
+    flush: true,
+    body: dataTable({
+      rows,
+      search: false,
+      pageSize: 25,
+      exportName: `fundtrace-${wallet.address.slice(0, 10)}-holdings.csv`,
+      initialSort: { key: 'usd', dir: 'desc' },
+      rowKey: (row) => row.contract || 'native',
+      emptyMessage: 'This wallet holds nothing this scan could read.',
+      columns: [
+        {
+          key: 'symbol',
+          label: 'Asset',
+          render: (row) =>
+            row.contract
+              ? `<strong>${row.symbol}</strong>${row.assumedDecimals ? ' <span class="badge badge--warning">unnamed</span>' : ''}`
+              : `<strong>${row.symbol}</strong> <span class="badge badge--s1">NATIVE</span>`,
+        },
+        {
+          key: 'contract',
+          label: 'Contract',
+          render: (row) => (row.contract ? addressCell(row.contract) : el('span', { class: 'muted', text: '-' })),
+        },
+        { key: 'amount', label: 'Amount', numeric: true, render: (row) => amount(row.amount, 6) },
+        { key: 'usd', label: 'Value', numeric: true, render: (row) => usdCell(row.usd) },
+        {
+          key: 'share',
+          label: 'Share',
+          numeric: true,
+          render: (row) => (row.share === null ? '-' : percent(row.share, 1)),
+        },
+      ],
+    }),
+  });
 }
 
 // ---------- Network ----------

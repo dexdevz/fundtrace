@@ -18,8 +18,9 @@ export function priceConfig(chain = null) {
     enabled: (process.env.PRICE_SOURCE || 'dexscreener').toLowerCase() !== 'none',
     // DexScreener's slug follows the scanned chain unless an operator pins it.
     chain: process.env.DEXSCREENER_CHAIN || chain?.dexscreener || 'robinhood',
-    // The chain's gas token is ETH; its wrapped form carries the tradeable price.
-    nativeToken: lower(process.env.NATIVE_PRICE_TOKEN || WETH),
+    // The gas token's wrapped form carries the tradeable price, and which one
+    // that is depends on the chain.
+    nativeToken: lower(process.env.NATIVE_PRICE_TOKEN || chain?.nativeToken || WETH),
     nativeSymbol: process.env.NATIVE_SYMBOL || chain?.nativeSymbol || 'ETH',
   };
 }

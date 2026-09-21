@@ -18,6 +18,14 @@ import {
   tokenDeltas,
 } from '../api/_lib/solana.js';
 import { buildScanRows } from '../api/_lib/db.js';
+import {
+  aggregateHoldings,
+  parseEvmTokenBalances,
+  parseSplAccounts,
+  toUnits,
+  totalBalances,
+  valueWallet,
+} from '../api/_lib/balances.js';
 import { isTraceId, newTraceId, traceTime } from '../api/_lib/trace.js';
 import {
   explorerPaths,
@@ -747,4 +755,96 @@ test('multi mode keeps base58 intact and still de-duplicates', async () => {
   ], 'case is preserved, whitespace is not, and the repeat is dropped');
   assert.equal(data.chain, 'solana');
   assert.equal(data.family, 'svm');
+});
+
+// ---------- Live balances ----------
+
+test('toUnits scales by decimals without losing large magnitudes', () => {
+  assert.equal(toUnits('0x0de0b6b3a7640000', 18), 1, 'one ether');
+  assert.equal(toUnits('0x3b9aca00', 9), 1, 'one SOL in lamports');
+  assert.equal(toUnits('0xf4240', 6), 1, 'one USDC');
+  assert.equal(toUnits('0x0', 18), 0);
+  assert.equal(toUnits(null, 18), 0, 'a missing balance is zero, not NaN');
+
+  // 10 billion tokens at 18 decimals is past 2^53 in raw units.
+  const huge = (10n ** 10n * 10n ** 18n).toString(16);
+  assert.equal(toUnits(`0x${huge}`, 18), 1e10, 'BigInt until the divide keeps the magnitude');
+});
+
+test('parseEvmTokenBalances drops zero balances and errored entries', () => {
+  const parsed = parseEvmTokenBalances({
+    tokenBalances: [
+      { contractAddress: '0xAAA', tokenBalance: '0x0de0b6b3a7640000' },
+      { contractAddress: '0xBBB', tokenBalance: '0x0000000000000000000000000000000000000000000000000000000000000000' },
+      { contractAddress: '0xCCC', tokenBalance: null, error: 'boom' },
+    ],
+  });
+  assert.deepEqual(parsed, [{ contract: '0xaaa', raw: '0x0de0b6b3a7640000' }]);
+  assert.deepEqual(parseEvmTokenBalances(null), [], 'a failed call is an empty list, not a throw');
+});
+
+test('parseSplAccounts reads the parsed token amount and skips empty accounts', () => {
+  const account = (mint, uiAmount, amount = '0') => ({
+    account: { data: { parsed: { info: { mint, tokenAmount: { uiAmount, amount, decimals: 6 } } } } },
+  });
+  const parsed = parseSplAccounts({
+    value: [account('MintA', 12.5, '12500000'), account('MintB', 0, '0'), { account: {} }],
+  });
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].contract, 'MintA');
+  assert.equal(parsed[0].amount, 12.5);
+});
+
+test('valueWallet prices what it can and leaves the rest blank', () => {
+  const prices = new Map([
+    ['0xusdc', { usd: 1 }],
+    ['0xwif', { usd: 2 }],
+  ]);
+  const valued = valueWallet(
+    {
+      address: '0xw',
+      native: 2,
+      tokens: [
+        { contract: '0xusdc', symbol: 'USDC', amount: 100 },
+        { contract: '0xwif', symbol: 'WIF', amount: 10 },
+        { contract: '0xnopool', symbol: 'NOPOOL', amount: 5000 },
+      ],
+    },
+    { prices, nativeUsd: 3000 }
+  );
+
+  assert.equal(valued.nativeUsd, 6000);
+  assert.equal(valued.tokenUsd, 120, 'the unpriced token adds nothing rather than zero-ing the row');
+  assert.equal(valued.totalUsd, 6120);
+  assert.equal(valued.pricedTokenCount, 2);
+  assert.equal(valued.tokenCount, 3);
+  assert.equal(valued.tokens.find((t) => t.symbol === 'NOPOOL').usd, null, 'unpriced stays null');
+  assert.deepEqual(valued.tokens.map((t) => t.symbol), ['USDC', 'WIF', 'NOPOOL'], 'sorted by value');
+});
+
+test('a wallet with nothing priceable reports no total rather than zero', () => {
+  const valued = valueWallet(
+    { address: '0xw', native: 1, tokens: [{ contract: '0xx', symbol: 'X', amount: 9 }] },
+    { prices: new Map(), nativeUsd: null }
+  );
+  assert.equal(valued.nativeUsd, null);
+  assert.equal(valued.totalUsd, null, 'a confident $0 would be worse than an honest blank');
+});
+
+test('aggregateHoldings rolls a token up across the wallets that hold it', () => {
+  const wallets = [
+    valueWallet({ address: '0xa', native: 0, tokens: [{ contract: '0xt', symbol: 'T', amount: 10 }] },
+      { prices: new Map([['0xt', { usd: 3 }]]), nativeUsd: null }),
+    valueWallet({ address: '0xb', native: 0, tokens: [{ contract: '0xt', symbol: 'T', amount: 5 }] },
+      { prices: new Map([['0xt', { usd: 3 }]]), nativeUsd: null }),
+  ];
+  const [token] = aggregateHoldings(wallets);
+  assert.equal(token.holderCount, 2);
+  assert.equal(token.amount, 15);
+  assert.equal(token.usd, 45);
+  assert.deepEqual(token.holders.map((h) => h.address), ['0xa', '0xb'], 'biggest holder first');
+
+  const totals = totalBalances(wallets);
+  assert.equal(totals.tokenCount, 1);
+  assert.equal(totals.tokenUsd, 45);
 });

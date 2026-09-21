@@ -16,6 +16,7 @@
  */
 
 import { assetTransfers, pool } from './rpc.js';
+import { fetchBalances } from './balances.js';
 import { loadSvmWalletRecord } from './solana.js';
 import { traceFundingChain } from './wallet.js';
 import { hexToEth, isBurn, lower, normalizeTransfer, riskBand, riskScore, round } from './util.js';
@@ -690,8 +691,25 @@ export async function analyzeMulti(rpc, addresses, { depth = FUND_DEPTH } = {}) 
   const loaded = await pool(seeds, 6, (address) => loadWallet(rpc, address, paging));
   const wallets = loaded.filter(Boolean);
 
+  // What the wallets hold now, which is a different question from what their
+  // history says they should hold. Native balances are already in hand, so only
+  // the token side costs anything here.
+  let balances = null;
+  if (!rpc.deadline.expired(9000)) {
+    try {
+      balances = await fetchBalances(
+        rpc,
+        wallets.map((wallet) => wallet.address),
+        { natives: wallets.map((wallet) => wallet.summary.nativeBalance) }
+      );
+    } catch {
+      balances = null;
+    }
+  }
+
   return {
     ...composeMulti(wallets, { requested: addresses.length, depth }),
+    balances,
     chain: rpc.chain.id,
     family: rpc.family,
     rpcCalls: rpc.calls,

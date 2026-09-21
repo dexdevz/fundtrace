@@ -58,6 +58,7 @@ each other:
 | Relationships | A relationship web of the submitted wallets — bubble area is how many others each is linked to — then every linked pair with what connects them, the evidence behind it (amounts, blocks, funding tx, shared addresses) and a 0–100 strength, plus the shared-counterparty ledger and its bubbles |
 | Funders | Who financed whom as a graph, funding sources as bubbles sized by what they sent, then the sources that financed more than one wallet and the L1/L2 funding chain per wallet |
 | Groups | One bubble cluster per group, then what links each group, the funding sources involved, and the wallets nothing connected |
+| Balances | What the set holds **now**: totals, bubbles sized by value held, a balance per wallet, that wallet's holdings when you click it, and every token across the set with who holds it |
 | Network | Force-directed graph: submitted wallets in the middle, funders one and two hops up, shared counterparties on the outside |
 | Wallets | Bubbles sized by native balance, then per wallet: group, link count, balance, in/out/net, transfers, counterparties, hops traced, **age**, first seen and last activity |
 
@@ -102,6 +103,19 @@ carries the row's numbers in its tooltip.
 
 Every table sorts, filters, paginates and exports to CSV. On phones rows
 collapse into labelled cards and the tabs become a fixed bottom rail.
+
+### Balances are a different claim from history
+
+Every other tab is reconstructed from transfers: received minus sent. The
+Balances tab asks the chain what each wallet holds right now — `getTokenBalances`
+plus token metadata on EVM, `getTokenAccountsByOwner` against both token
+programs on Solana. The two disagree whenever a transfer history was truncated
+at a page boundary, and when they disagree the chain is right.
+
+USD comes from the same DexScreener quotes the PNL views use, and is never
+invented: a token with no priced pool shows a blank value, not a zero, and the
+totals say how many wallets could be valued at all. A total is therefore a
+floor, not a portfolio valuation.
 
 ### Wallet age
 
@@ -297,6 +311,7 @@ api/
   _lib/wallet.js           Wallet analyzer
   _lib/multi.js            Multi-wallet analyzer and relationship builder
   _lib/solana.js           Solana analyzer: signatures, balance deltas, funding
+  _lib/balances.js         Live native + token balances, priced where possible
   _lib/chains.js           Chain registry: RPC hosts, explorers, address shapes
   _lib/db.js               Scan history in Postgres
   _lib/trace.js            Trace ids
@@ -333,6 +348,10 @@ and a bubble that cannot be priced is grey rather than a coloured zero.
 - Funding traces follow the *first* external credit at each hop. That is the
   usual origin, but a wallet funded from several sources has more ancestry than
   one chain can show.
+- Balances are read for the multi-wallet mode only, and a scan that runs out of
+  its time budget before that step says so rather than showing an empty set.
+  Token metadata is resolved for the first 60 distinct tokens in a set; past
+  that a holding is listed by contract with assumed decimals, and flagged.
 - Solana relationship quality is lower than EVM by construction: it compares
   sampled counterparty sets, not complete ones, so an absent link means "not in
   the sample", not "not there".

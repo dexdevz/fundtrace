@@ -30,6 +30,8 @@ export const CHAINS = {
     nativeSymbol: 'ETH',
     explorer: 'https://robinhoodchain.blockscout.com',
     dexscreener: 'robinhood',
+    // The wrapped native token carries the tradeable price for the gas asset.
+    nativeToken: '0x0bd7d308f8e1639fab988df18a8011f41eacad73',
     // Robinhood Chain does not index internal transfers; the token analyzer
     // already reports what that costs, and the flag keeps it in one place.
     internalTransfers: false,
@@ -43,6 +45,8 @@ export const CHAINS = {
     nativeSymbol: 'ETH',
     explorer: 'https://etherscan.io',
     dexscreener: 'ethereum',
+    // The wrapped native token carries the tradeable price for the gas asset.
+    nativeToken: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2',
     internalTransfers: true,
   },
   base: {
@@ -54,6 +58,8 @@ export const CHAINS = {
     nativeSymbol: 'ETH',
     explorer: 'https://basescan.org',
     dexscreener: 'base',
+    // The wrapped native token carries the tradeable price for the gas asset.
+    nativeToken: '0x4200000000000000000000000000000000000006',
     internalTransfers: true,
   },
   arbitrum: {
@@ -65,6 +71,8 @@ export const CHAINS = {
     nativeSymbol: 'ETH',
     explorer: 'https://arbiscan.io',
     dexscreener: 'arbitrum',
+    // The wrapped native token carries the tradeable price for the gas asset.
+    nativeToken: '0x82af49447d8a07e3bd95bd0d56f35241523fbab1',
     internalTransfers: true,
   },
   solana: {
@@ -76,6 +84,8 @@ export const CHAINS = {
     nativeSymbol: 'SOL',
     explorer: 'https://solscan.io',
     dexscreener: 'solana',
+    // The wrapped native token carries the tradeable price for the gas asset.
+    nativeToken: 'So11111111111111111111111111111111111111112',
     internalTransfers: false,
   },
 };
