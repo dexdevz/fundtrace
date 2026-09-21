@@ -7,6 +7,10 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createServer } from 'node:http';
+
+import { Deadline, Rpc } from '../api/_lib/rpc.js';
+import health from '../api/health.js';
 
 import { classifyLegs, rollup, valueTrader } from '../api/_lib/trades.js';
 import { analyzeMulti, buildRelations, composeMulti } from '../api/_lib/multi.js';
@@ -847,4 +851,66 @@ test('aggregateHoldings rolls a token up across the wallets that hold it', () =>
   const totals = totalBalances(wallets);
   assert.equal(totals.tokenCount, 1);
   assert.equal(totals.tokenUsd, 45);
+});
+
+// ---------- Upstream rejections ----------
+
+test('a 4xx from the RPC host reads as a rejection, not a JSON parse error', async () => {
+  const replies = [
+    { status: 401, body: '{"error":{"code":401,"message":"Must be authenticated!"}}', expect: /HTTP 401.*Must be authenticated/ },
+    { status: 403, body: 'Forbidden', expect: /HTTP 403.*Forbidden/ },
+    { status: 404, body: '<html><body>Not Found</body></html>', expect: /HTTP 404.*Not Found/ },
+  ];
+
+  for (const reply of replies) {
+    const server = createServer((req, res) => {
+      res.writeHead(reply.status, { 'content-type': 'application/json' });
+      res.end(reply.body);
+    });
+    await new Promise((resolve) => server.listen(0, resolve));
+    const { port } = server.address();
+
+    process.env.RPC_URL_SOLANA = `http://127.0.0.1:${port}`;
+    const rpc = new Rpc('key', new Deadline(4000), { chain: 'solana' });
+    const error = await rpc.call('getSlot', []).then(() => null, (e) => e);
+    server.close();
+
+    assert.match(error.message, reply.expect);
+    assert.equal(error.upstreamStatus, reply.status);
+    assert.ok(error.permanent, 'a rejected key is not worth retrying');
+    assert.doesNotMatch(error.message, /is not valid JSON/, 'the body must not surface as a parse error');
+  }
+  delete process.env.RPC_URL_SOLANA;
+});
+
+test('health turns a rejection into the action that fixes it', async () => {
+  const cases = [
+    { status: 401, body: '{"error":{"message":"Must be authenticated!"}}', code: 'KEY_REJECTED', says: /enable Solana on that app|RPC_URL_SOLANA/ },
+    { status: 404, body: 'Not Found', code: 'WRONG_ENDPOINT', says: /does not speak the Solana JSON-RPC API/ },
+  ];
+
+  for (const testCase of cases) {
+    const server = createServer((req, res) => {
+      res.writeHead(testCase.status, { 'content-type': 'application/json' });
+      res.end(testCase.body);
+    });
+    await new Promise((resolve) => server.listen(0, resolve));
+    const { port } = server.address();
+
+    process.env.RPC_URL_SOLANA = `http://127.0.0.1:${port}`;
+    process.env.ALCHEMY_API_KEY = process.env.ALCHEMY_API_KEY || 'test-key';
+
+    const res = { statusCode: 200 };
+    res.status = (code) => { res.statusCode = code; return res; };
+    res.json = (body) => { res.body = body; return res; };
+    await health({ method: 'GET', url: '/api/health?chain=solana' }, res);
+    server.close();
+
+    assert.equal(res.statusCode, 502);
+    assert.equal(res.body.code, testCase.code);
+    assert.match(res.body.error, testCase.says);
+    assert.ok(res.body.detail, 'the raw upstream message is kept for the tooltip');
+    assert.doesNotMatch(JSON.stringify(res.body), /test-key/, 'the key never travels back to the client');
+  }
+  delete process.env.RPC_URL_SOLANA;
 });

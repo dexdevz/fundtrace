@@ -38,6 +38,30 @@ function hash(random) {
 export function mockHealth(chainId = 'robinhood') {
   const chain = getChain(chainId);
   const svm = chain.family === 'svm';
+
+  // MOCK_DOWN_CHAINS=solana reproduces a chain the key does not serve, which is
+  // the failure the real deployment hits first on a newly added chain.
+  const down = (process.env.MOCK_DOWN_CHAINS || '').split(',').map((id) => id.trim());
+  if (down.includes(chain.id)) {
+    return {
+      ok: false,
+      configured: true,
+      code: 'KEY_REJECTED',
+      error: `${chain.label} rejected the API key. One key only serves the networks its provider app has enabled - enable ${chain.label} on that app, or set RPC_URL_${chain.id.toUpperCase()} to an endpoint that serves it.`,
+      detail: 'The RPC host rejected the request (HTTP 401): Must be authenticated!',
+      chain: chain.id,
+      chainLabel: chain.label,
+      family: chain.family,
+      nativeSymbol: chain.nativeSymbol,
+      rpcHost: `${chain.slug}.g.alchemy.com`,
+      explorer: explorerFor(chain),
+      explorerPaths: explorerPaths(chain),
+      chains: publicChains(),
+      history: { enabled: true },
+      latencyMs: 120,
+    };
+  }
+
   return {
     ok: true,
     configured: true,

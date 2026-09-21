@@ -101,6 +101,16 @@ export class Rpc {
           if (res.status === 429 || res.status >= 500) {
             throw new Error(`Upstream ${res.status}`);
           }
+          // A 4xx is the host refusing, not failing: retrying cannot fix a
+          // rejected key, and the body is often HTML or bare text, so parsing
+          // it as JSON would bury the reason under a syntax error.
+          if (!res.ok) {
+            const detail = describeRejection(await res.text().catch(() => ''));
+            throw Object.assign(
+              new Error(`The RPC host rejected the request (HTTP ${res.status})${detail ? `: ${detail}` : ''}`),
+              { permanent: true, upstreamStatus: res.status }
+            );
+          }
           const json = await res.json();
           if (json.error) {
             const message = json.error.message || 'RPC error';
@@ -133,6 +143,20 @@ export class Rpc {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** The most useful sentence in an error body, whatever shape it arrived in. */
+function describeRejection(body) {
+  const text = String(body || '').trim();
+  if (!text) return '';
+  try {
+    const parsed = JSON.parse(text);
+    const message = parsed?.error?.message || parsed?.message || parsed?.error;
+    if (message) return String(message).slice(0, 160);
+  } catch {
+    // Not JSON - fall through to the text itself.
+  }
+  return text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
 /** Bounded-parallel map that preserves input order. */

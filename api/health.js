@@ -54,15 +54,47 @@ export default async function handler(req, res) {
       rpcHost: safeHost(chain),
     });
   } catch (error) {
+    const { message, code } = explain(error, chain);
     return res.status(502).json({
       ...base,
       ok: false,
       configured: true,
-      error: error?.message || String(error),
+      error: message,
+      code,
+      detail: error?.message || String(error),
       latencyMs: Date.now() - started,
       rpcHost: safeHost(chain),
     });
   }
+}
+
+/**
+ * "Unreachable" is rarely the useful word. One Alchemy key only serves the
+ * networks its app has enabled, so the common failure on a newly added chain is
+ * a rejected key rather than an outage - and the fix is in a dashboard, not a
+ * retry. Say which it is.
+ */
+function explain(error, chain) {
+  const detail = error?.message || String(error);
+  const status = error?.upstreamStatus;
+  const override = `RPC_URL_${chain.id.toUpperCase()}`;
+
+  if (status === 401 || status === 403 || /must be authenticated|unauthoriz|forbidden|api key/i.test(detail)) {
+    return {
+      code: 'KEY_REJECTED',
+      message: `${chain.label} rejected the API key. One key only serves the networks its provider app has enabled - enable ${chain.label} on that app, or set ${override} to an endpoint that serves it.`,
+    };
+  }
+  if (status === 404 || /method not found|not supported|unsupported/i.test(detail)) {
+    return {
+      code: 'WRONG_ENDPOINT',
+      message: `The host answered but does not speak the ${chain.family === 'svm' ? 'Solana' : 'EVM'} JSON-RPC API that ${chain.label} needs. Check ${override}.`,
+    };
+  }
+  if (/budget|abort|timeout/i.test(detail)) {
+    return { code: 'TIMEOUT', message: `${chain.label} did not answer in time.` };
+  }
+  return { code: 'UNREACHABLE', message: `${chain.label} is unreachable: ${detail}` };
 }
 
 /** Never echo the API key back to the client - only the host it would go to. */

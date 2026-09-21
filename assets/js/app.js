@@ -15,7 +15,7 @@ const MODES = {
     cta: 'Trace wallet',
     title: 'Trace a wallet',
     lead: 'Follow the money backwards. FundTrace walks a wallet up its funding chain, finds every sibling wallet financed by the same source, and lays the whole network out as a graph you can drag.',
-    hint: 'Paste a Robinhood Chain wallet address to begin.',
+    hint: 'Paste a {chain} wallet address to begin.',
     steps: [
       'Indexing native and token transfers',
       'Walking the funding chain backwards',
@@ -44,7 +44,7 @@ const MODES = {
     cta: 'Analyze contract',
     title: 'Map a token',
     lead: 'Every holder as a bubble sized by supply share, coloured by who funded them. Clusters, snipers, deployer behaviour and the full transfer ledger, computed from indexed chain data.',
-    hint: 'Paste a Robinhood Chain token contract address to begin.',
+    hint: 'Paste a {chain} token contract address to begin.',
     steps: [
       'Indexing the full ERC-20 transfer ledger',
       'Building holder balances and rankings',
@@ -61,6 +61,10 @@ const state = {
   chains: [],
   family: 'evm',
   historyEnabled: false,
+  // Why the selected chain is unusable, if it is. A dead chain outranks every
+  // other hint: without it the console says "Ready to scan" about a chain that
+  // will refuse the scan.
+  chainError: null,
   data: null,
   activeTab: 0,
   controller: null,
@@ -195,8 +199,10 @@ function syncInput() {
   dom.clear.classList.toggle('is-visible', !!value);
   dom.go.disabled = !value;
   if (dom.hero.hidden) return;
-  if (!value) {
-    setHint(MODES[state.mode].hint);
+  if (state.chainError) {
+    setHint(state.chainError, 'error');
+  } else if (!value) {
+    setHint(chainHint(state.mode));
   } else if (!isValidAddress(value, state.family)) {
     setHint(addressHint(state.family), 'error');
   } else {
@@ -211,13 +217,15 @@ function syncWallets(summary) {
   dom.go.disabled = count < 2;
   dom.goLabel.textContent = count < 2 ? MODES.multi.cta : `Trace ${count} wallets`;
   if (dom.hero.hidden) return;
-  if (list.invalid.length) {
+  if (state.chainError) {
+    setHint(state.chainError, 'error');
+  } else if (list.invalid.length) {
     setHint(
       `${list.invalid.length} entr${list.invalid.length === 1 ? 'y is' : 'ies are'} not a valid EVM address - fix or remove them.`,
       'error'
     );
   } else if (count < 2) {
-    setHint(MODES.multi.hint);
+    setHint(chainHint('multi'));
   } else {
     setHint(`Ready to trace ${count} wallets and map how they relate.`);
   }
@@ -226,6 +234,11 @@ function syncWallets(summary) {
 function summarizeCurrentWallets() {
   const valid = state.wallets ? state.wallets.addresses() : [];
   return { valid, invalid: [], duplicates: [], empty: 0 };
+}
+
+/** A mode's hint, with the chain it is actually about. */
+function chainHint(mode) {
+  return MODES[mode].hint.replace('{chain}', chainInfo().label);
 }
 
 function setHint(message, tone = 'info') {
@@ -249,12 +262,13 @@ function showLoader() {
   dom.result.hidden = true;
   dom.loader.hidden = false;
   document.body.classList.remove('has-result');
+  const chainLabel = chainInfo().label;
   dom.loaderTitle.textContent =
     state.mode === 'wallet'
-      ? 'Tracing wallet on Robinhood Chain'
+      ? `Tracing wallet on ${chainLabel}`
       : state.mode === 'multi'
-        ? 'Tracing wallets on Robinhood Chain'
-        : 'Analyzing contract on Robinhood Chain';
+        ? `Tracing wallets on ${chainLabel}`
+        : `Analyzing contract on ${chainLabel}`;
 
   let index = 0;
   dom.loaderStep.textContent = config.steps[0];
@@ -635,15 +649,29 @@ async function pollHealth() {
 
   const label = status.chainLabel || chainInfo().label;
   if (status.ok) {
+    state.chainError = null;
     dom.chainPill.dataset.state = 'up';
     dom.chainText.textContent = `${label} - ${status.blockLabel || 'block'} ${integer(status.blockHeight)}`;
+    dom.chainPill.title = `${status.rpcHost || ''}${status.latencyMs ? ` - ${status.latencyMs}ms` : ''}`;
   } else if (status.configured === false) {
+    state.chainError = status.error || 'No API key is configured for this deployment.';
     dom.chainPill.dataset.state = 'down';
     dom.chainText.textContent = 'API key not configured';
+    dom.chainPill.title = state.chainError;
   } else {
+    // The reason is in the response; hiding it behind one word is what makes
+    // this look like an outage when it is usually a key that needs enabling.
+    state.chainError = status.error || `${label} is unreachable.`;
     dom.chainPill.dataset.state = 'down';
-    dom.chainText.textContent = `${label} unreachable`;
+    dom.chainText.textContent =
+      status.code === 'KEY_REJECTED' ? `${label} key rejected` : `${label} unreachable`;
+    dom.chainPill.title = `${state.chainError}${status.rpcHost ? `\n\nEndpoint: ${status.rpcHost}` : ''}${
+      status.detail && status.detail !== status.error ? `\n\n${status.detail}` : ''
+    }`;
   }
+
+  // The hint line is the only place the reason is readable without hovering.
+  syncInput();
   if (status.explorer) dom.explorerLink.href = status.explorer;
 }
 
