@@ -100,6 +100,11 @@ function cacheDom() {
   dom.resultAddr = $('#resultAddr');
   dom.resultMeta = $('#resultMeta');
   dom.tabs = $('#tabs');
+  dom.tabBar = $('#tabBar');
+  dom.tabsMore = $('#tabsMore');
+  dom.tabsMoreCount = $('#tabsMoreCount');
+  dom.tabSheet = $('#tabSheet');
+  dom.tabSheetList = $('#tabSheetList');
   dom.panes = $('#panes');
   dom.input = $('#searchInput');
   dom.clear = $('#searchClear');
@@ -546,6 +551,7 @@ function tracePill(data) {
 function renderTabs(tabs) {
   clear(dom.tabs);
   clear(dom.panes);
+  clear(dom.tabSheetList);
 
   const panes = tabs.map((tab, index) => {
     const pane = el('section', {
@@ -562,6 +568,11 @@ function renderTabs(tabs) {
   });
 
   tabs.forEach((tab, index) => {
+    const count =
+      tab.count !== undefined && tab.count !== null
+        ? el('span', { class: 'tab__count', text: integer(tab.count) })
+        : null;
+
     const button = el('button', {
       class: 'tab',
       type: 'button',
@@ -569,16 +580,82 @@ function renderTabs(tabs) {
       id: `tab-${tab.id}`,
       'aria-controls': `pane-${tab.id}`,
       'aria-selected': String(index === state.activeTab),
+    }, [tab.label, count]);
+    button.addEventListener('click', () => selectTab(index, tabs, panes));
+    dom.tabs.append(button);
+
+    // The same sections as a list, for when the rail is too narrow to show
+    // them. Built here so the two can never drift apart.
+    const item = el('button', {
+      class: 'tabsheet__item',
+      type: 'button',
+      'aria-current': String(index === state.activeTab),
     }, [
       tab.label,
       tab.count !== undefined && tab.count !== null
         ? el('span', { class: 'tab__count', text: integer(tab.count) })
         : null,
     ]);
-
-    button.addEventListener('click', () => selectTab(index, tabs, panes));
-    dom.tabs.append(button);
+    item.addEventListener('click', () => {
+      closeTabSheet();
+      selectTab(index, tabs, panes);
+    });
+    dom.tabSheetList.append(item);
   });
+
+  dom.tabsMoreCount.textContent = String(tabs.length);
+  syncTabOverflow();
+  requestAnimationFrame(() => {
+    syncTabOverflow();
+    centerActiveTab();
+  });
+}
+
+/**
+ * Tell the rail - and the reader - whether there are tabs off either edge.
+ * Without this the bar looks like the whole set, and on a phone that means four
+ * of seven sections may as well not exist.
+ */
+function syncTabOverflow() {
+  const rail = dom.tabs;
+  if (!rail) return;
+  const slack = rail.scrollWidth - rail.clientWidth;
+  const overflowing = slack > 4;
+
+  const atStart = rail.scrollLeft <= 4;
+  const atEnd = rail.scrollLeft >= slack - 4;
+  rail.dataset.overflow = !overflowing ? 'none' : atStart ? 'end' : atEnd ? 'start' : 'both';
+  dom.tabBar.dataset.overflowing = String(overflowing);
+
+  measureTabBar();
+}
+
+/** Publish the bar's real height so content can clear it. */
+function measureTabBar() {
+  const height = dom.tabBar?.offsetHeight || 0;
+  if (height) document.documentElement.style.setProperty('--tabbar-height', `${height}px`);
+}
+
+/** Scroll the rail, and only the rail, so the selected tab is reachable. */
+function centerActiveTab() {
+  const rail = dom.tabs;
+  const active = rail?.querySelector('.tab[aria-selected="true"]');
+  if (!rail || !active) return;
+  const target = active.offsetLeft - (rail.clientWidth - active.offsetWidth) / 2;
+  rail.scrollTo({ left: Math.max(0, target), behavior: 'smooth' });
+}
+
+function openTabSheet() {
+  dom.tabSheet.hidden = false;
+  dom.tabsMore.setAttribute('aria-expanded', 'true');
+  dom.tabSheetList.querySelector('[aria-current="true"]')?.focus();
+}
+
+function closeTabSheet({ restoreFocus = false } = {}) {
+  if (dom.tabSheet.hidden) return;
+  dom.tabSheet.hidden = true;
+  dom.tabsMore.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) dom.tabsMore.focus();
 }
 
 function selectTab(index, tabs, panes) {
@@ -586,6 +663,10 @@ function selectTab(index, tabs, panes) {
   $$('.tab', dom.tabs).forEach((button, i) =>
     button.setAttribute('aria-selected', String(i === index))
   );
+  $$('.tabsheet__item', dom.tabSheetList).forEach((item, i) =>
+    item.setAttribute('aria-current', String(i === index))
+  );
+  centerActiveTab();
   panes.forEach(({ pane, tab }, i) => {
     pane.classList.toggle('is-active', i === index);
     // Panes render lazily: graphs and long tables only build when first opened.
@@ -688,6 +769,23 @@ function boot() {
 
   dom.chainSelect.addEventListener('change', () => setChain(dom.chainSelect.value));
 
+  // The rail's overflow state changes with the viewport, with the scroll
+  // position, and with however many tabs the current mode has.
+  dom.tabs.addEventListener('scroll', syncTabOverflow, { passive: true });
+  window.addEventListener('resize', () => {
+    syncTabOverflow();
+    centerActiveTab();
+  });
+
+  dom.tabsMore.addEventListener('click', () =>
+    dom.tabSheet.hidden ? openTabSheet() : closeTabSheet({ restoreFocus: true })
+  );
+  $('#tabSheetClose').addEventListener('click', () => closeTabSheet({ restoreFocus: true }));
+  dom.tabSheet.addEventListener('click', (event) => {
+    // Only the backdrop closes; a tap inside the panel is aimed at a section.
+    if (event.target === dom.tabSheet) closeTabSheet({ restoreFocus: true });
+  });
+
   dom.historyToggle.addEventListener('click', () => {
     dom.historyBox.hidden = !dom.historyBox.hidden;
     if (!dom.historyBox.hidden) loadHistory();
@@ -751,7 +849,10 @@ function boot() {
       dom.input.focus();
       dom.input.select();
     }
-    if (event.key === 'Escape' && document.activeElement === dom.input) dom.input.blur();
+    if (event.key === 'Escape') {
+      closeTabSheet({ restoreFocus: true });
+      if (document.activeElement === dom.input) dom.input.blur();
+    }
   });
 
   // A hash typed, pasted or reached with the back button must load that scan.

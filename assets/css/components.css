@@ -303,6 +303,18 @@
   margin-top: 2px;
 }
 
+/* A flex item defaults to min-width:auto, so one 42-character address in a
+   signal's detail refuses to shrink and pushes the whole card off a narrow
+   phone. The column may shrink, and an address may break mid-string. */
+.riskflag > :not(.riskflag__icon) {
+  min-width: 0;
+}
+
+.riskflag h4,
+.riskflag p {
+  overflow-wrap: anywhere;
+}
+
 .riskflag h4 {
   font-size: var(--step-0);
 }
@@ -496,10 +508,16 @@ table.data tbody tr[data-clickable="true"] {
 
   table.data,
   table.data tbody,
-  table.data tr,
   table.data td {
     display: block;
     width: 100%;
+  }
+
+  /* The row is a card with margins either side: 100% plus those margins is
+     wider than the screen, which turned every table into a sideways scroll. */
+  table.data tr {
+    display: block;
+    width: auto;
   }
 
   table.data thead {

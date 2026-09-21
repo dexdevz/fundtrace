@@ -314,13 +314,149 @@
 
 /* ---------- Tabs ---------- */
 
+.tabbar {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+
 .tabs {
   display: flex;
+  flex: 1;
+  min-width: 0;
   gap: var(--gap-1);
   padding: var(--gap-2) var(--gap-3);
   overflow-x: auto;
   scrollbar-width: none;
-  border-bottom: 1px solid var(--line);
+  scroll-behavior: smooth;
+}
+
+/* The rail scrolls on narrow screens, and a scroller with no edge is a scroller
+   nobody scrolls: fade whichever side still has tabs behind it. The fades are
+   painted with a mask so they work over any background. */
+.tabs[data-overflow="start"],
+.tabs[data-overflow="end"],
+.tabs[data-overflow="both"] {
+  scroll-snap-type: x proximity;
+}
+
+.tabs[data-overflow="end"] {
+  mask-image: linear-gradient(90deg, #000 calc(100% - 42px), transparent 100%);
+}
+
+.tabs[data-overflow="start"] {
+  mask-image: linear-gradient(90deg, transparent 0, #000 42px);
+}
+
+.tabs[data-overflow="both"] {
+  mask-image: linear-gradient(90deg, transparent 0, #000 42px, #000 calc(100% - 42px), transparent 100%);
+}
+
+.tab {
+  scroll-snap-align: center;
+}
+
+/* Every section in one tap, however many there are. Hidden until the rail
+   actually overflows, so a three-tab result never grows a menu it cannot use. */
+.tabbar__more {
+  flex: none;
+  display: none;
+  align-items: center;
+  gap: 0.3rem;
+  align-self: stretch;
+  padding: 0 var(--gap-3);
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.tabbar__more:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+.tabbar[data-overflowing="true"] .tabbar__more {
+  display: inline-flex;
+}
+
+.tabbar__count {
+  font-size: var(--step--1);
+  font-weight: 700;
+}
+
+/* ---------- Section sheet ---------- */
+
+.tabsheet {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  align-items: end;
+  background: rgba(4, 8, 16, 0.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.tabsheet[hidden] {
+  display: none;
+}
+
+.tabsheet__panel {
+  max-height: 76vh;
+  overflow-y: auto;
+  padding: var(--gap-3) var(--gap-3) calc(var(--gap-3) + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line-strong);
+  border-radius: 20px 20px 0 0;
+  background: var(--surface-2);
+  box-shadow: 0 -24px 60px -30px #000;
+}
+
+.tabsheet__head {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+}
+
+.tabsheet__head h2 {
+  font-size: var(--step-1);
+}
+
+.tabsheet__head .btn {
+  margin-left: auto;
+}
+
+.tabsheet__list {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: var(--gap-3);
+}
+
+.tabsheet__item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--ink-2);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.tabsheet__item[aria-current="true"] {
+  border-color: var(--line-strong);
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.tabsheet__item .tab__count {
+  margin-left: auto;
 }
 
 .tabs::-webkit-scrollbar {
@@ -462,11 +598,11 @@
   }
 
   /* Tabs become a fixed bottom rail so deep tables stay reachable one-handed. */
-  .tabs {
+  .tabbar {
     position: fixed;
     inset: auto 0 0 0;
     z-index: 50;
-    padding: 0.5rem 0.6rem calc(0.5rem + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     background: rgba(6, 10, 20, 0.95);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
@@ -475,8 +611,19 @@
     box-shadow: 0 -12px 30px -22px #000;
   }
 
+  .tabs {
+    padding: 0.5rem 0.6rem;
+  }
+
+  .tabbar__more {
+    padding: 0 0.85rem;
+    color: var(--ink);
+  }
+
+  /* The rail's real height, measured after layout: a guessed number leaves the
+     last table row under the bar on exactly the phones that can least spare it. */
   body.has-result {
-    padding-bottom: 72px;
+    padding-bottom: calc(var(--tabbar-height, 68px) + 0.5rem);
   }
 }
 
